@@ -1074,6 +1074,8 @@ static const void *kYMCachedDisplayedItemsKey = &kYMCachedDisplayedItemsKey;
     [self ymUpdateSliderValueLabel:sender key:key value:sender.value];
     if ([key isEqualToString:RewindSeconds] || [key isEqualToString:ForwardSeconds]) {
         YouModConfigureRemoteSkipCommands();
+    } else if ([key isEqualToString:WallpaperOpacity]) {
+        YMWallpaperOpacityChanged();
     }
 }
 
@@ -1091,6 +1093,8 @@ static const void *kYMCachedDisplayedItemsKey = &kYMCachedDisplayedItemsKey;
     [self ymUpdateSliderValueLabel:sender key:key value:snapped];
     if ([key isEqualToString:RewindSeconds] || [key isEqualToString:ForwardSeconds]) {
         YouModConfigureRemoteSkipCommands();
+    } else if ([key isEqualToString:WallpaperOpacity]) {
+        YMWallpaperOpacityChanged();
     }
 }
 

@@ -587,14 +587,18 @@ void YMWallpaperCopyDiagnostics(void) {
     YouModShowPill(LOC(@"WALLPAPER_DIAGNOSTICS_COPIED"), YES);
 }
 
+// The opacity slider moved (called by the settings page, on the main thread).
+// Not a defaults-change observer: one on the main queue makes every thread
+// that writes a default wait for the main thread, which deadlocked launch.
+void YMWallpaperOpacityChanged(void) {
+    CGFloat opacity = YMWPReadOpacity();
+    if (fabs(opacity - sWPOpacity) < 0.001) return;
+    sWPOpacity = opacity;
+    YMWPRefreshAll();
+}
+
 %ctor {
     sWPOpacity = YMWPReadOpacity();
-    [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-        CGFloat opacity = YMWPReadOpacity();
-        if (fabs(opacity - sWPOpacity) < 0.001) return;
-        sWPOpacity = opacity;
-        YMWPRefreshAll();
-    }];
     if (!YMWallpaperEnabledAtLaunch()) return;
     sWPActive = YES;
     sWPSources = [NSHashTable weakObjectsHashTable];
