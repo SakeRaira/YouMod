@@ -1,6 +1,7 @@
 #import "Headers.h"
 #import <PhotosUI/PhotosUI.h>
 #import <objc/message.h>
+#import <os/lock.h>
 
 // Wallpaper: a picture behind YouTube's pages.
 //
@@ -705,16 +706,69 @@ static BOOL YMWPIsPageFade(NSArray *colors) {
     return YMWPIsPageFadeColors(colors, NO);
 }
 
+// A dark tinted glow that fades out to clear, such as a colored glow at the
+// top of a page: it paints the page's background too. As above, shades of
+// pure black alone never count.
+static BOOL YMWPIsTintFade(NSArray *colors) {
+    if (!sWPActive || ![colors isKindOfClass:NSArray.class] || colors.count < 2) return NO;
+    BOOL tinted = NO, clear = NO;
+    for (id object in colors) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if (!YMWPStopRGBA(object, &r, &g, &b, &a)) return NO;
+        if (a <= 0.02) {
+            clear = YES;
+            continue;
+        }
+        CGFloat high = MAX(r, MAX(g, b));
+        if (high > 0.4) return NO;
+        if (high >= 9 / 255.0) tinted = YES;
+    }
+    return tinted && clear;
+}
+
+static NSString *YMWPStopsText(NSArray *colors) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (id object in colors) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if (!YMWPStopRGBA(object, &r, &g, &b, &a)) {
+            [parts addObject:@"?"];
+        } else {
+            [parts addObject:[NSString stringWithFormat:@"#%02X%02X%02X/%.2f", (int)lround(r * 255), (int)lround(g * 255), (int)lround(b * 255), a]];
+        }
+        if (parts.count >= 6) break;
+    }
+    return [parts componentsJoinedByString:@" "];
+}
+
+// The latest Elements gradients drawn, for diagnostics. They're drawn off the
+// main thread too, hence the lock.
+static NSMutableOrderedSet<NSString *> *sWPGradientLog;
+static os_unfair_lock sWPGradientLogLock = OS_UNFAIR_LOCK_INIT;
+
+static void YMWPLogGradient(id gradient, NSArray *colors, CGSize size, BOOL skipped) {
+    if (!sWPActive || ![colors isKindOfClass:NSArray.class]) return;
+    NSString *entry = [NSString stringWithFormat:@"%s%@ %@%@", class_getName(object_getClass(gradient)),
+        size.width > 0 ? [NSString stringWithFormat:@" %.0fx%.0f", size.width, size.height] : @"",
+        YMWPStopsText(colors), skipped ? @" skipped" : @""];
+    os_unfair_lock_lock(&sWPGradientLogLock);
+    if (!sWPGradientLog) sWPGradientLog = [NSMutableOrderedSet orderedSet];
+    [sWPGradientLog removeObject:entry];
+    [sWPGradientLog addObject:entry];
+    while (sWPGradientLog.count > 24) [sWPGradientLog removeObjectAtIndex:0];
+    os_unfair_lock_unlock(&sWPGradientLogLock);
+}
+
 // Elements' CSS gradients (newer pages): their colors are a plain property.
-static BOOL YMWPIsPageFadeCSS(id gradient) {
+static BOOL YMWPIsPageFadeCSS(id gradient, CGSize size) {
     if (!sWPActive) return NO;
     NSArray *colors = ((id (*)(id, SEL))objc_msgSend)(gradient, @selector(colors));
     if (!sWPGradientColorClass && [colors isKindOfClass:NSArray.class] && colors.count) {
         sWPGradientColorClass = class_getName(object_getClass(colors.firstObject));
     }
-    if (!YMWPIsPageFadeColors(colors, YES)) return NO;
-    sWPFadesSkipped++;
-    return YES;
+    BOOL fade = YMWPIsPageFadeColors(colors, YES);
+    YMWPLogGradient(gradient, colors, size, fade);
+    if (fade) sWPFadesSkipped++;
+    return fade;
 }
 
 static UIImage *YMWPClearImage(CGSize size, CGFloat scale) {
@@ -728,7 +782,9 @@ static const void *kYMWPFadeKey = &kYMWPFadeKey;
 
 static void YMWPNoteGradientColors(id gradient, CFArrayRef colors) {
     if (!colors) return;
-    BOOL fade = YMWPIsPageFade((__bridge NSArray *)colors);
+    NSArray *stops = (__bridge NSArray *)colors;
+    BOOL fade = YMWPIsPageFade(stops) || YMWPIsTintFade(stops);
+    YMWPLogGradient(gradient, stops, CGSizeZero, fade);
     objc_setAssociatedObject(gradient, kYMWPFadeKey, @(fade), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -862,21 +918,41 @@ static void * volatile sWPBaseToken;
 %group WallpaperCSSFades
 %hook ELMCSSLinearGradient
 - (void)drawInContext:(CGContextRef)context rect:(CGRect)rect isRTL:(BOOL)isRTL {
-    if (!YMWPIsPageFadeCSS(self)) %orig;
+    if (!YMWPIsPageFadeCSS(self, rect.size)) %orig;
 }
 - (UIImage *)imageWithSize:(CGSize)size cornerRadius:(CGFloat)cornerRadius maskedCorners:(NSUInteger)maskedCorners scale:(CGFloat)scale isRTL:(BOOL)isRTL {
-    if (size.width >= 1 && size.height >= 1 && YMWPIsPageFadeCSS(self)) return YMWPClearImage(size, scale);
+    if (size.width >= 1 && size.height >= 1 && YMWPIsPageFadeCSS(self, size)) return YMWPClearImage(size, scale);
     return %orig;
 }
 %end
 
 %hook ELMCSSRadialGradient
 - (void)drawInContext:(CGContextRef)context rect:(CGRect)rect isRTL:(BOOL)isRTL {
-    if (!YMWPIsPageFadeCSS(self)) %orig;
+    if (!YMWPIsPageFadeCSS(self, rect.size)) %orig;
 }
 - (UIImage *)imageWithSize:(CGSize)size cornerRadius:(CGFloat)cornerRadius maskedCorners:(NSUInteger)maskedCorners scale:(CGFloat)scale isRTL:(BOOL)isRTL {
-    if (size.width >= 1 && size.height >= 1 && YMWPIsPageFadeCSS(self)) return YMWPClearImage(size, scale);
+    if (size.width >= 1 && size.height >= 1 && YMWPIsPageFadeCSS(self, size)) return YMWPClearImage(size, scale);
     return %orig;
+}
+%end
+%end
+
+// Elements pictures with a gradient drawn over (or as) them: the gradient
+// is drawn after the picture, so a fade of the page color or a dark glow is
+// left out.
+%group WallpaperGradientImages
+%hook ELMLinearGradientImageProcessor
+- (void)didDrawInContext:(CGContextRef)context {
+    if (sWPActive) {
+        NSArray *colors = ((id (*)(id, SEL))objc_msgSend)(self, @selector(colors));
+        BOOL fade = YMWPIsPageFade(colors) || YMWPIsTintFade(colors);
+        YMWPLogGradient(self, colors, CGSizeMake(CGBitmapContextGetWidth(context), CGBitmapContextGetHeight(context)), fade);
+        if (fade) {
+            sWPFadesSkipped++;
+            return;
+        }
+    }
+    %orig;
 }
 %end
 %end
@@ -1109,10 +1185,36 @@ static NSString *YMWPControllerName(UIView *view) {
     return @"-";
 }
 
-// Big opaque surfaces left in the window: what still covers the wallpaper.
+// A layer's drawn picture, roughly: its size and samples down its middle
+// (top, center, bottom), unpremultiplied.
+static NSString *YMWPContentsText(id contents) {
+    if (CFGetTypeID((__bridge CFTypeRef)contents) != CGImageGetTypeID()) return @"drawn";
+    CGImageRef image = (__bridge CGImageRef)contents;
+    uint8_t pixels[3 * 3 * 4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels, 3, 3, 8, 3 * 4, space, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!context) return @"drawn";
+    CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
+    CGContextDrawImage(context, CGRectMake(0, 0, 3, 3), image);
+    CGContextRelease(context);
+    NSMutableArray<NSString *> *samples = [NSMutableArray arrayWithCapacity:3];
+    for (int row = 0; row < 3; row++) {
+        const uint8_t *pixel = pixels + (row * 3 + 1) * 4;
+        CGFloat alpha = pixel[3] / 255.0;
+        int r = alpha > 0 ? MIN(255, (int)lround(pixel[0] / alpha)) : 0;
+        int g = alpha > 0 ? MIN(255, (int)lround(pixel[1] / alpha)) : 0;
+        int b = alpha > 0 ? MIN(255, (int)lround(pixel[2] / alpha)) : 0;
+        [samples addObject:[NSString stringWithFormat:@"#%02X%02X%02X/%.2f", r, g, b, alpha]];
+    }
+    return [NSString stringWithFormat:@"drawn %zux%zu(%@)", CGImageGetWidth(image), CGImageGetHeight(image), [samples componentsJoinedByString:@" "]];
+}
+
+// Big surfaces left in the window: what still covers the wallpaper or tints
+// it (opaque and see-through colors, gradients, blurs, drawn pictures, masks).
 // Also collects the Elements identifiers of big views, to name what's where.
-static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSMutableArray<NSString *> *lines, NSMutableOrderedSet<NSString *> *elements, NSUInteger *visited) {
-    if (*visited > 8000 || lines.count >= 160) return;
+static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSMutableArray<NSString *> *lines, NSMutableOrderedSet<NSString *> *elements, NSUInteger *visited, NSUInteger *drawn) {
+    if (*visited > 8000 || lines.count >= 200) return;
     (*visited)++;
     if (layer.hidden || layer.opacity < 0.01) return;
     if ([layer isKindOfClass:YMWallpaperPlateLayer.class] || [layer.delegate isKindOfClass:YMWallpaperView.class] ||
@@ -1123,15 +1225,28 @@ static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSM
     BOOL onScreen = CGRectIntersectsRect(frame, window.bounds);
     id owner = layer.delegate;
     CGColorRef color = layer.backgroundColor;
+    CGFloat alpha = color ? CGColorGetAlpha(color) : 0;
+    NSString *layerClass = NSStringFromClass(layer.class);
     NSString *colorText = nil;
-    if (big && color && CGColorGetAlpha(color) >= 0.5) {
+    if (big && alpha >= 0.5) {
         colorText = YMWPColorText(color);
     } else if (big && [layer isKindOfClass:CAGradientLayer.class] && ((CAGradientLayer *)layer).colors.count) {
-        NSMutableArray *stops = [NSMutableArray array];
-        for (id stop in ((CAGradientLayer *)layer).colors) [stops addObject:YMWPColorText((__bridge CGColorRef)stop)];
-        colorText = [NSString stringWithFormat:@"gradient(%@)", [stops componentsJoinedByString:@" "]];
-    } else if (big && ([NSStringFromClass(layer.class) containsString:@"Gradient"] || [NSStringFromClass([owner class]) containsString:@"Gradient"])) {
+        colorText = [NSString stringWithFormat:@"gradient(%@)", YMWPStopsText(((CAGradientLayer *)layer).colors)];
+    } else if (big && ([layerClass containsString:@"Gradient"] || [NSStringFromClass([owner class]) containsString:@"Gradient"])) {
         colorText = @"gradient-view";
+    } else if (big && [layerClass containsString:@"Backdrop"]) {
+        colorText = @"blur";
+    } else if (big && alpha >= 0.03) {
+        colorText = [@"see-through " stringByAppendingString:YMWPColorText(color)];
+    } else if (big && onScreen && layer.contents && *drawn < 40) {
+        colorText = YMWPContentsText(layer.contents);
+        (*drawn)++;
+    }
+    CALayer *mask = layer.mask;
+    if (big && mask) {
+        NSString *maskText = [mask isKindOfClass:CAGradientLayer.class] ?
+            [NSString stringWithFormat:@"gradient(%@)", YMWPStopsText(((CAGradientLayer *)mask).colors)] : NSStringFromClass(mask.class);
+        colorText = [NSString stringWithFormat:@"%@ mask=%@", colorText ?: @"masked", maskText];
     }
     if (big && onScreen && elements.count < 60 && [owner isKindOfClass:UIView.class]) {
         NSString *ident = ((UIView *)owner).accessibilityIdentifier;
@@ -1150,7 +1265,7 @@ static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSM
             frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
             colorText, controller, parent ?: @"-", ident.length ? @" id=" : @"", ident ?: @""]];
     }
-    for (CALayer *sublayer in [layer.sublayers copy]) YMWPDiagWalk(sublayer, window, depth + 1, lines, elements, visited);
+    for (CALayer *sublayer in [layer.sublayers copy]) YMWPDiagWalk(sublayer, window, depth + 1, lines, elements, visited, drawn);
 }
 
 // The screens on show: presented chain, each navigation stack's top.
@@ -1198,14 +1313,21 @@ static NSString *YMWPDiagnosticsText(void) {
     const char *gradientColorClass = sWPGradientColorClass;
     [lines addObject:[NSString stringWithFormat:@"page token=%d fades skipped=%lu css colors=%s",
         sWPBaseToken != NULL, (unsigned long)sWPFadesSkipped, gradientColorClass ?: "-"]];
-    [lines addObject:@"opaque surfaces:"];
-    NSUInteger visited = 0;
+    [lines addObject:@"surfaces:"];
+    NSUInteger visited = 0, drawn = 0;
     NSMutableOrderedSet<NSString *> *elements = [NSMutableOrderedSet orderedSet];
-    if (window) YMWPDiagWalk(window.layer, window, 0, lines, elements, &visited);
+    if (window) YMWPDiagWalk(window.layer, window, 0, lines, elements, &visited, &drawn);
     [lines addObject:[NSString stringWithFormat:@"(%lu layers)", (unsigned long)visited]];
     if (elements.count) {
         [lines addObject:@"elements:"];
         [lines addObjectsFromArray:elements.array];
+    }
+    os_unfair_lock_lock(&sWPGradientLogLock);
+    NSArray<NSString *> *gradients = [sWPGradientLog.array copy];
+    os_unfair_lock_unlock(&sWPGradientLogLock);
+    if (gradients.count) {
+        [lines addObject:@"gradients drawn (latest last):"];
+        [lines addObjectsFromArray:gradients];
     }
     return [lines componentsJoinedByString:@"\n"];
 }
@@ -1273,5 +1395,6 @@ void YMWallpaperOpacityChanged(void) {
     if (objc_getClass("YTHeaderContentComboView")) %init(WallpaperHeaderCombo);
     if (objc_getClass("YTMySubsFilterHeaderView")) %init(WallpaperMySubsFilterHeader);
     if (objc_getClass("ELMCSSLinearGradient") && objc_getClass("ELMCSSRadialGradient")) %init(WallpaperCSSFades);
+    if (objc_getClass("ELMLinearGradientImageProcessor")) %init(WallpaperGradientImages);
     YMWPReloadImage();
 }
