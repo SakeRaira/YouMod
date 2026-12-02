@@ -20,6 +20,23 @@
 - (void)updateDisplayedItemsAnimated:(BOOL)animated;
 @end
 
+@interface YTTokensColorPalette : NSObject
+- (UIColor *)baseBackground;
+- (UIColor *)resolveWithDynamicColor:(id)token;
+@end
+
+@interface YTChannelListSubMenuView : UIView
+@end
+
+@interface YTChannelSubMenuView : UIView
+@end
+
+@interface YTSortFilterHeaderView : UIView
+@end
+
+@interface YTFilterChipBarView : UIView
+@end
+
 static const void *kYMWPPlateKey = &kYMWPPlateKey;
 static const void *kYMWPSourceKey = &kYMWPSourceKey;
 static const void *kYMWPPickerDelegateKey = &kYMWPPickerDelegateKey;
@@ -359,6 +376,144 @@ static void YMWPConsiderController(UIViewController *controller) {
     }
 }
 
+#pragma mark - Page-colored backgrounds
+
+static void YMWPClearColor(UIView *view) {
+    UIColor *color = view.backgroundColor;
+    if (color && CGColorGetAlpha(color.CGColor) > 0.01) view.backgroundColor = UIColor.clearColor;
+}
+
+// Clears `view`'s background, that of children filling it (the lists and
+// containers it paints with) and of the wrappers around it that are its size
+// (list cells), leaving smaller things such as chips alone.
+static void YMWPClearBackground(UIView *view) {
+    if (!sWPActive || !view || !YMWPIsAppWindow(view.window)) return;
+    YMWPClearColor(view);
+    CGSize size = view.bounds.size;
+    for (UIView *sub in view.subviews) {
+        CGSize subSize = sub.bounds.size;
+        if (subSize.width >= size.width * 0.9 && subSize.height >= size.height * 0.9) YMWPClearColor(sub);
+    }
+    UIView *wrapper = view.superview;
+    for (int i = 0; i < 3 && wrapper && ![wrapper isKindOfClass:UIScrollView.class]; i++, wrapper = wrapper.superview) {
+        CGSize wrapperSize = wrapper.bounds.size;
+        if (wrapperSize.height > size.height + 2 || wrapperSize.width > size.width + 2) break;
+        YMWPClearColor(wrapper);
+    }
+}
+
+// The tab bar: its blur and backing colors sit over the plate.
+static void YMWPClearPivotBar(UIView *bar) {
+    static SEL blurSelector, contentSelector, separatorSelector;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        blurSelector = NSSelectorFromString(@"blurView");
+        contentSelector = NSSelectorFromString(@"contentView");
+        separatorSelector = NSSelectorFromString(@"separatorView");
+    });
+    id blur = [bar respondsToSelector:blurSelector] ? ((id (*)(id, SEL))objc_msgSend)(bar, blurSelector) : nil;
+    id content = [bar respondsToSelector:contentSelector] ? ((id (*)(id, SEL))objc_msgSend)(bar, contentSelector) : nil;
+    id separator = [bar respondsToSelector:separatorSelector] ? ((id (*)(id, SEL))objc_msgSend)(bar, separatorSelector) : nil;
+    if ([blur isKindOfClass:UIView.class] && !((UIView *)blur).hidden) ((UIView *)blur).hidden = YES;
+    if ([content isKindOfClass:UIView.class]) YMWPClearColor(content);
+    CGFloat width = bar.bounds.size.width;
+    for (UIView *sub in bar.subviews) {
+        if (sub == separator) continue;
+        if ([sub isKindOfClass:UIVisualEffectView.class]) {
+            if (!sub.hidden) sub.hidden = YES;
+        } else if (sub.bounds.size.width >= width * 0.9) {
+            YMWPClearColor(sub);
+        }
+    }
+}
+
+// Elements (server-built) parts that paint the page color themselves: the
+// channel bar on Subscriptions, filter chip bars, feed video cards. Called
+// after the OLED theme's own coloring of the same views.
+void YMWallpaperClearElementsView(UIView *view, NSString *identifier) {
+    if (!sWPActive || !view || !identifier.length) return;
+    static NSSet<NSString *> *identifiers;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        identifiers = [NSSet setWithObjects:
+            @"id.subs.subscriptions_channel_bar",
+            @"id.elements.components.filter_chip_bar",
+            @"eml.chip_bar_collection",
+            @"eml.cvr",
+            @"eml.vwc", nil];
+    });
+    if (![identifiers containsObject:identifier]) return;
+    YMWPClearColor(view);
+    if ([identifier isEqualToString:@"id.elements.components.filter_chip_bar"]) YMWPClearColor(view.superview);
+}
+
+void YMWallpaperClearElementsController(UIViewController *controller, NSString *description) {
+    if (!sWPActive || ![description containsString:@"subscriptions_channel_bar.eml"]) return;
+    UIView *view = controller.viewIfLoaded;
+    YMWPClearColor(view);
+    YMWPClearColor(view.subviews.firstObject);
+}
+
+#pragma mark - Page fades
+
+static volatile NSUInteger sWPFadesSkipped;
+
+// A dark gradient that ends in the dark page color (#0F0F0F), the rest clear
+// or a dark tint: it paints the page's background (the tint at the top of the
+// You page, fades at the edges of headers and chip bars), so it's skipped.
+// Pure black and white are never taken as the page color: those are what
+// gradient masks are made of.
+static BOOL YMWPIsPageColor(CGFloat r, CGFloat g, CGFloat b) {
+    CGFloat high = MAX(r, MAX(g, b)), low = MIN(r, MIN(g, b));
+    return high - low <= 0.03 && high >= 9 / 255.0 && high <= 22 / 255.0;
+}
+
+static BOOL YMWPIsPageFade(NSArray *colors) {
+    if (!sWPActive || colors.count < 2) return NO;
+    BOOL page = NO;
+    for (id object in colors) {
+        CGColorRef cgColor = NULL;
+        if ([object isKindOfClass:UIColor.class]) cgColor = ((UIColor *)object).CGColor;
+        else if (object && CFGetTypeID((__bridge CFTypeRef)object) == CGColorGetTypeID()) cgColor = (__bridge CGColorRef)object;
+        if (!cgColor) return NO;
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if (![[UIColor colorWithCGColor:cgColor] getRed:&r green:&g blue:&b alpha:&a]) return NO;
+        if (a <= 0.02) continue;
+        if (MAX(r, MAX(g, b)) > 0.4) return NO;
+        if (a >= 0.95 && YMWPIsPageColor(r, g, b)) page = YES;
+    }
+    return page;
+}
+
+static const void *kYMWPFadeKey = &kYMWPFadeKey;
+
+static void YMWPNoteGradientColors(id gradient, CFArrayRef colors) {
+    if (!colors) return;
+    BOOL fade = YMWPIsPageFade((__bridge NSArray *)colors);
+    objc_setAssociatedObject(gradient, kYMWPFadeKey, @(fade), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// Elements gradients read their colors while drawing, so the first draw goes
+// to a 1×1 scratch context to learn them; later draws are skipped if needed.
+static BOOL YMWPShouldSkipGradient(id gradient, void (^probe)(CGContextRef)) {
+    NSNumber *fade = objc_getAssociatedObject(gradient, kYMWPFadeKey);
+    if (!fade) {
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGContextRef scratch = CGBitmapContextCreate(NULL, 1, 1, 8, 4, space, kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(space);
+        if (scratch) {
+            probe(scratch);
+            CGContextRelease(scratch);
+        }
+        fade = objc_getAssociatedObject(gradient, kYMWPFadeKey);
+        // Colors not read while drawing: leave this gradient be, probe no more.
+        if (!fade) objc_setAssociatedObject(gradient, kYMWPFadeKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!fade.boolValue) return NO;
+    sWPFadesSkipped++;
+    return YES;
+}
+
 #pragma mark - Applying changes
 
 static void YMWPRefreshAll(void) {
@@ -391,6 +546,110 @@ static void YMWPReloadImage(void) {
 %end
 %end
 
+// The newer palette (lists, chip bars and other newer parts read it). Its
+// getters resolve a design token; the page token is learned from
+// baseBackground so anything resolving that token directly gets clear too.
+static __thread BOOL sWPLearningBaseToken;
+static void * volatile sWPBaseToken;
+
+%group WallpaperTokens
+%hook YTTokensColorPalette
+- (UIColor *)baseBackground {
+    sWPLearningBaseToken = YES;
+    (void)%orig;
+    sWPLearningBaseToken = NO;
+    return UIColor.clearColor;
+}
+- (UIColor *)resolveWithDynamicColor:(id)token {
+    if (sWPLearningBaseToken) {
+        if (token && !sWPBaseToken && __sync_bool_compare_and_swap(&sWPBaseToken, NULL, (__bridge void *)token)) {
+            (void)CFBridgingRetain(token); // kept for the pointer comparison below
+        }
+        return %orig;
+    }
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        (void)[self baseBackground];
+    });
+    if (token && (__bridge void *)token == sWPBaseToken) return UIColor.clearColor;
+    return %orig;
+}
+%end
+%end
+
+// Gradients that only paint the page color (see YMWPIsPageFade).
+%group WallpaperFades
+%hook CAGradientLayer
+- (void)setColors:(NSArray *)colors {
+    if (YMWPIsPageFade(colors)) {
+        sWPFadesSkipped++;
+        id clear = (__bridge id)UIColor.clearColor.CGColor;
+        NSMutableArray *cleared = [NSMutableArray arrayWithCapacity:colors.count];
+        for (NSUInteger i = 0; i < colors.count; i++) [cleared addObject:clear];
+        %orig(cleared);
+        return;
+    }
+    %orig;
+}
+%end
+%end
+
+%group WallpaperElementsFades
+%hook ELMLinearGradient
+- (CFArrayRef)colors {
+    CFArrayRef colors = %orig;
+    YMWPNoteGradientColors(self, colors);
+    return colors;
+}
+- (void)drawInContext:(CGContextRef)context {
+    if (YMWPShouldSkipGradient(self, ^(CGContextRef scratch) { %orig(scratch); })) return;
+    %orig;
+}
+%end
+
+%hook ELMRadialGradient
+- (CFArrayRef)colorsWithColorSpace:(CGColorSpaceRef)space {
+    CFArrayRef colors = %orig;
+    YMWPNoteGradientColors(self, colors);
+    return colors;
+}
+- (void)drawInContext:(CGContextRef)context {
+    if (YMWPShouldSkipGradient(self, ^(CGContextRef scratch) { %orig(scratch); })) return;
+    %orig;
+}
+%end
+%end
+
+// Headers over lists that paint the page color themselves: the channel avatar
+// bar on Subscriptions, the sort menus (all subscriptions, channel tabs) and
+// filter chip bars. One group each, installed only if YouTube has the class.
+%group WallpaperChannelListSubMenu
+%hook YTChannelListSubMenuView
+- (void)layoutSubviews { %orig; YMWPClearBackground(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPClearBackground(self); }
+%end
+%end
+
+%group WallpaperChannelSubMenu
+%hook YTChannelSubMenuView
+- (void)layoutSubviews { %orig; YMWPClearBackground(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPClearBackground(self); }
+%end
+%end
+
+%group WallpaperSortFilterHeader
+%hook YTSortFilterHeaderView
+- (void)layoutSubviews { %orig; YMWPClearBackground(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPClearBackground(self); }
+%end
+%end
+
+%group WallpaperFilterChipBar
+%hook YTFilterChipBarView
+- (void)layoutSubviews { %orig; YMWPClearBackground(self); }
+%end
+%end
+
 %group WallpaperSurfaces
 %hook UIViewController
 - (void)viewDidLayoutSubviews {
@@ -403,7 +662,13 @@ static void YMWPReloadImage(void) {
 - (void)layoutSubviews {
     %orig;
     // The floating (Liquid Glass) bar keeps its glass.
-    if (object_getClass(self) == objc_getClass("YTPivotBarView")) YMWPInstallPlate(self, YES);
+    if (object_getClass(self) != objc_getClass("YTPivotBarView") || !YMWPIsAppWindow(self.window)) return;
+    YMWPClearPivotBar(self);
+    YMWPInstallPlate(self, YES);
+}
+- (void)styleBackgroundColors {
+    %orig;
+    if (object_getClass(self) == objc_getClass("YTPivotBarView") && YMWPIsAppWindow(self.window)) YMWPClearPivotBar(self);
 }
 %end
 
@@ -545,14 +810,23 @@ static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSM
     CGSize size = window.bounds.size;
     BOOL big = (frame.size.width >= size.width * 0.6 && frame.size.height >= 24) || frame.size.width * frame.size.height >= size.width * size.height * 0.08;
     CGColorRef color = layer.backgroundColor;
-    if (big && color && CGColorGetAlpha(color) >= 0.5 && CGRectIntersectsRect(frame, window.bounds)) {
+    NSString *colorText = nil;
+    if (big && color && CGColorGetAlpha(color) >= 0.5) {
+        colorText = YMWPColorText(color);
+    } else if (big && [layer isKindOfClass:CAGradientLayer.class] && ((CAGradientLayer *)layer).colors.count) {
+        NSMutableArray *stops = [NSMutableArray array];
+        for (id stop in ((CAGradientLayer *)layer).colors) [stops addObject:YMWPColorText((__bridge CGColorRef)stop)];
+        colorText = [NSString stringWithFormat:@"gradient(%@)", [stops componentsJoinedByString:@" "]];
+    }
+    if (colorText && CGRectIntersectsRect(frame, window.bounds)) {
         id owner = layer.delegate;
         NSString *ident = [owner isKindOfClass:UIView.class] ? ((UIView *)owner).accessibilityIdentifier : nil;
         NSString *controller = [owner isKindOfClass:UIView.class] ? YMWPControllerName(owner) : @"-";
-        [lines addObject:[NSString stringWithFormat:@"d%lu %@ [%.0f,%.0f %.0fx%.0f] %@ vc=%@%@%@",
+        NSString *parent = [owner isKindOfClass:UIView.class] ? NSStringFromClass(((UIView *)owner).superview.class) : nil;
+        [lines addObject:[NSString stringWithFormat:@"d%lu %@ [%.0f,%.0f %.0fx%.0f] %@ vc=%@ in=%@%@%@",
             (unsigned long)depth, NSStringFromClass([(owner ?: layer) class]),
             frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
-            YMWPColorText(color), controller, ident.length ? @" id=" : @"", ident ?: @""]];
+            colorText, controller, parent ?: @"-", ident.length ? @" id=" : @"", ident ?: @""]];
     }
     for (CALayer *sublayer in [layer.sublayers copy]) YMWPDiagWalk(sublayer, window, depth + 1, lines, visited);
 }
@@ -579,6 +853,8 @@ void YMWallpaperCopyDiagnostics(void) {
     NSMutableArray *hostTexts = [NSMutableArray array];
     for (NSString *name in hosts) [hostTexts addObject:[NSString stringWithFormat:@"%@x%lu", name, (unsigned long)[hosts countForObject:name]]];
     [lines addObject:[NSString stringWithFormat:@"plates: %@", hostTexts.count ? [hostTexts componentsJoinedByString:@", "] : @"none"]];
+    [lines addObject:[NSString stringWithFormat:@"page token=%d fades skipped=%lu",
+        sWPBaseToken != NULL, (unsigned long)sWPFadesSkipped]];
     [lines addObject:@"opaque surfaces:"];
     NSUInteger visited = 0;
     if (window) YMWPDiagWalk(window.layer, window, 0, lines, &visited);
@@ -605,5 +881,15 @@ void YMWallpaperOpacityChanged(void) {
     sWPHosts = [NSHashTable weakObjectsHashTable];
     %init(WallpaperPalette);
     %init(WallpaperSurfaces);
+    %init(WallpaperFades);
+    Class tokens = objc_getClass("YTTokensColorPalette");
+    if (class_getInstanceMethod(tokens, NSSelectorFromString(@"baseBackground")) &&class_getInstanceMethod(tokens, NSSelectorFromString(@"resolveWithDynamicColor:"))) {
+        %init(WallpaperTokens);
+    }
+    if (objc_getClass("ELMLinearGradient") && objc_getClass("ELMRadialGradient")) %init(WallpaperElementsFades);
+    if (objc_getClass("YTChannelListSubMenuView")) %init(WallpaperChannelListSubMenu);
+    if (objc_getClass("YTChannelSubMenuView")) %init(WallpaperChannelSubMenu);
+    if (objc_getClass("YTSortFilterHeaderView")) %init(WallpaperSortFilterHeader);
+    if (objc_getClass("YTFilterChipBarView")) %init(WallpaperFilterChipBar);
     YMWPReloadImage();
 }

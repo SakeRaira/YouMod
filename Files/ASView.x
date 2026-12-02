@@ -10,6 +10,7 @@ static const void *kASViewKey = &kASViewKey;
     if (objc_getAssociatedObject(self, kASViewKey)) return;
     NSString *iden = self.accessibilityIdentifier;
     YouModApplyOLEDToDisplayView(self, iden);
+    YMWallpaperClearElementsView(self, iden);
     YouModConfigureDownloadButton(self, iden);
     YouModSetupDownloadGestures(self, iden);
     if (IS_ENABLED(RemoveAds)) YouModFilterAdsDisplayView(self, iden);
@@ -48,6 +49,7 @@ static const void *kASViewKey = &kASViewKey;
     %orig;
     if (!self.window) return;
     YouModApplyOLEDCollectionView(self, self.accessibilityIdentifier);
+    YMWallpaperClearElementsView(self, self.accessibilityIdentifier);
 }
 %end
 
@@ -81,6 +83,7 @@ static const void *kASViewKey = &kASViewKey;
     } else if ([desc containsString:@"quick_actions.eml"]) {
         YouModRemoveFullscreenActionsButtons(self);
     }
+    YMWallpaperClearElementsController(self, desc);
     objc_setAssociatedObject(self, kASViewKey, @YES, OBJC_ASSOCIATION_ASSIGN);
 }
 %end
