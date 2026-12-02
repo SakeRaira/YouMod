@@ -652,6 +652,13 @@
 "HIDE_SORT_FILTER_PANEL_DESC" = "パネル上部の並べ替え・フィルタボタンを非表示にします（ライブを除く）。";
 "DISABLES_RTL" = "右から左への表示をオフ";
 "DISABLES_RTL_DESC" = "本来は右から左（RTL）に表示される言語でも、文字を左から右（LTR）に強制的に表示します。";
+"PERFORMANCE_HEADER" = "軽量化";
+"DISABLE_TELEMETRY" = "計測を止める";
+"DISABLE_TELEMETRY_DESC" = "スクロール中の計測、フリーズ検出、画面表示のログなど、YouTubeの性能・利用状況の計測を止めます。見た目は変わりません。YouTubeの再起動後に反映されます。";
+"DISABLE_HEAVY_EFFECTS" = "重い視覚効果を切る";
+"DISABLE_HEAVY_EFFECTS_DESC" = "上部バーとプレーヤーのボタンのすりガラス、再生画面と再生リストのアンビエントモード、光の効果、読み込み中の動くグラデーションを切ります。YouTubeの再起動後に反映されます。";
+"DISABLE_PREFETCH" = "先読みを止める";
+"DISABLE_PREFETCH_DESC" = "動画やShortsを前もって読み込むのをやめます。通信量・メモリ・バッテリーは減りますが、再生が始まるまでの時間は長くなります。YouTubeの再起動後に反映されます。";
 "DEVICE_UI" = "インターフェースのスタイル";
 "OPEN_LINK" = "リンクを開く";
 "FLOATING_KEYBOARD" = "フローティングキーボード";

@@ -652,6 +652,13 @@
 "HIDE_SORT_FILTER_PANEL_DESC" = "Hide the sort and filter button from the top of the panel (except in live).";
 "DISABLES_RTL" = "Disable RTL formatting";
 "DISABLES_RTL_DESC" = "Forcefully displays text in left-to-right (LTR) format for languages that are initially displayed in right-to-left (RTL).";
+"PERFORMANCE_HEADER" = "Performance";
+"DISABLE_TELEMETRY" = "Stop performance logging";
+"DISABLE_TELEMETRY_DESC" = "Stops YouTube's performance and usage measurements, such as scroll monitoring, freeze detection and screen logs. Nothing on screen changes. Applies after restarting YouTube.";
+"DISABLE_HEAVY_EFFECTS" = "Turn off heavy visual effects";
+"DISABLE_HEAVY_EFFECTS_DESC" = "Turns off the frosted top bar and player buttons, ambient mode behind the player and playlists, light effects and animated loading placeholders. Applies after restarting YouTube.";
+"DISABLE_PREFETCH" = "Stop prefetching";
+"DISABLE_PREFETCH_DESC" = "Stops loading videos and Shorts ahead of time. Uses less data, memory and battery, but videos and Shorts take longer to start. Applies after restarting YouTube.";
 "DEVICE_UI" = "Interface style";
 "OPEN_LINK" = "Open link";
 "FLOATING_KEYBOARD" = "Floating keyboard";

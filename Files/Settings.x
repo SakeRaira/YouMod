@@ -484,6 +484,10 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"HIDE_SORT_FILTER_PANEL"), YMLOC(@"HIDE_SORT_FILTER_PANEL_DESC"), HideSortFilerPanel),
             YMToggle(YMLOC(@"FLOATING_KEYBOARD"), YMLOC(@"FLOATING_KEYBOARD_DESC"), FloatingKeyboard),
             YMToggle(YMLOC(@"DISABLES_RTL"), YMLOC(@"DISABLES_RTL_DESC"), DisablesRTL),
+            YMHeader(YMLOC(@"PERFORMANCE_HEADER")),
+            YMToggle(YMLOC(@"DISABLE_TELEMETRY"), YMLOC(@"DISABLE_TELEMETRY_DESC"), DisableTelemetry),
+            YMToggle(YMLOC(@"DISABLE_HEAVY_EFFECTS"), YMLOC(@"DISABLE_HEAVY_EFFECTS_DESC"), DisableHeavyEffects),
+            YMToggle(YMLOC(@"DISABLE_PREFETCH"), YMLOC(@"DISABLE_PREFETCH_DESC"), DisablePrefetch),
             YMHeader(@""),
             YMPicker(YMLOC(@"STARTUP_ANIMATION"), YMLOC(@"STARTUP_ANIMATION_DESC"), StartupAnimation, (@[YMLOC(@"DEFAULT"), YMLOC(@"STARTUP_ANIMATION_SHOW"), YMLOC(@"DISABLED"), YMLOC(@"SELECT_MANUALLY")]), 0),
             [YMAction(YMLOC(@"STARTUP_VIDEO_PICK"), YMLOC(@"STARTUP_VIDEO_PICK_DESC"), ^(UIViewController *vc) {
