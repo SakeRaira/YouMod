@@ -43,6 +43,15 @@
 @interface YTSubheaderContainerView : UIView
 @end
 
+@interface YTTabTitlesView : UIView
+@end
+
+@interface YTHeaderContentComboView : UIView
+@end
+
+@interface YTMySubsFilterHeaderView : UIView
+@end
+
 static const void *kYMWPPlateKey = &kYMWPPlateKey;
 static const void *kYMWPSourceKey = &kYMWPSourceKey;
 static const void *kYMWPPickerDelegateKey = &kYMWPPickerDelegateKey;
@@ -394,6 +403,15 @@ static BOOL YMWPIsSeeThrough(UIViewController *presented) {
     return NO;
 }
 
+static void YMWPClearPageColors(UIView *root);
+
+// A plate goes under a view's subviews but over what the view draws itself,
+// so not in Elements views (or anything else with drawn contents) or lists.
+static BOOL YMWPCanHostPlate(UIView *view) {
+    if (!view || [view isKindOfClass:UIScrollView.class] || view.layer.contents) return NO;
+    return ![NSStringFromClass(view.class) hasPrefix:@"_AS"];
+}
+
 static void YMWPConsiderController(UIViewController *controller) {
     UIView *view = controller.viewIfLoaded;
     UIWindow *window = view.window;
@@ -415,6 +433,26 @@ static void YMWPConsiderController(UIViewController *controller) {
     }
     NSString *name = NSStringFromClass(controller.class);
     if (![name hasPrefix:@"YT"] || [name containsString:@"Reel"] || [name containsString:@"Shorts"]) return;
+    // A page's header (sort menus, Subscriptions chips, a channel's header and
+    // tabs): the list scrolls under it, so it loses its page color and gets a
+    // plate. Not headers drawn over video or a camera.
+    static NSArray<NSString *> *overlayWords;
+    static dispatch_once_t overlayOnce;
+    dispatch_once(&overlayOnce, ^{
+        overlayWords = @[@"Creation", @"Player", @"Live", @"Edit", @"Audio", @"Timeline", @"Trim", @"Details", @"Camera", @"ContentWith"];
+    });
+    if ([name hasSuffix:@"HeaderViewController"] && YMWPCanHostPlate(view) &&
+        view.bounds.size.height <= window.bounds.size.height * 0.7) {
+        BOOL overlay = NO;
+        for (NSString *word in overlayWords) {
+            if ([name containsString:word]) { overlay = YES; break; }
+        }
+        if (!overlay) {
+            YMWPClearPageColors(view);
+            YMWPInstallPlate(view, NO);
+            return;
+        }
+    }
     UIViewController *parent = controller.parentViewController;
     BOOL screen = [parent isKindOfClass:UINavigationController.class];
     BOOL modal = !parent && controller.presentingViewController && !YMWPIsSeeThrough(controller);
@@ -475,6 +513,72 @@ static void YMWPPlateSubheader(UIView *view) {
     YMWPPlateHeader(view);
 }
 
+static BOOL YMWPIsPageColor(CGFloat r, CGFloat g, CGFloat b);
+
+// The page's own color, opaque: dark #0F0F0F (black with the OLED theme) or
+// light white.
+static BOOL YMWPIsPageBackground(UIColor *color, UITraitCollection *traits) {
+    if (!color) return NO;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![resolved getRed:&r green:&g blue:&b alpha:&a] || a < 0.95) return NO;
+    if (YMWPIsPageColor(r, g, b)) return YES;
+    CGFloat high = MAX(r, MAX(g, b)), low = MIN(r, MIN(g, b));
+    if (high - low > 0.03) return NO;
+    if (low >= 0.97) return YES;
+    return high <= 8 / 255.0 && IS_ENABLED(OLEDTheme);
+}
+
+static void YMWPClearPageColorsIn(UIView *view, CGFloat width, int depth) {
+    if (YMWPIsPageBackground(view.backgroundColor, view.traitCollection)) view.backgroundColor = UIColor.clearColor;
+    if (depth <= 0 || [view isKindOfClass:UIScrollView.class]) return;
+    for (UIView *sub in view.subviews) {
+        if (sub.hidden || sub.bounds.size.width < width * 0.9 || [sub isKindOfClass:YMWallpaperBackdropView.class]) continue;
+        YMWPClearPageColorsIn(sub, width, depth - 1);
+    }
+}
+
+// Clears the page color off `root` and the full-width views inside it, a few
+// levels down: Elements headers (the Subscriptions chips, the sort menu of
+// all subscriptions) paint it on a full-width view of their own.
+static void YMWPClearPageColors(UIView *root) {
+    if (!sWPActive || !root || !YMWPIsAppWindow(root.window)) return;
+    YMWPClearPageColorsIn(root, root.bounds.size.width, 6);
+}
+
+// A page with a header over its list (Subscriptions, channels, You): the list
+// scrolls under the header, so the header gets a plate and loses its page
+// color, the pinned subheader too, and the frosted top bar (a blur and a
+// gradient over what scrolls under) goes: the plates hide that now.
+static void YMWPPlateHeaderContentCombo(UIView *combo) {
+    if (!sWPActive || !YMWPIsAppWindow(combo.window)) return;
+    static SEL headerSelector, subheaderSelector;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        headerSelector = NSSelectorFromString(@"headerView");
+        subheaderSelector = NSSelectorFromString(@"subheaderView");
+    });
+    id header = [combo respondsToSelector:headerSelector] ? ((id (*)(id, SEL))objc_msgSend)(combo, headerSelector) : nil;
+    if ([header isKindOfClass:UIView.class] && [(UIView *)header isDescendantOfView:combo]) {
+        YMWPClearPageColors(header);
+        if (YMWPCanHostPlate(header)) YMWPInstallPlate(header, NO);
+    }
+    id subheader = [combo respondsToSelector:subheaderSelector] ? ((id (*)(id, SEL))objc_msgSend)(combo, subheaderSelector) : nil;
+    if ([subheader isKindOfClass:UIView.class] && [(UIView *)subheader isDescendantOfView:combo]) {
+        YMWPClearPageColors(subheader);
+        if (YMWPCanHostPlate(subheader)) YMWPPlateSubheader(subheader);
+    }
+    CGFloat width = combo.bounds.size.width;
+    for (UIView *sub in combo.subviews) {
+        if ([sub isKindOfClass:UIVisualEffectView.class] && !sub.hidden && sub.frame.origin.y <= 1 && sub.bounds.size.width >= width * 0.9) {
+            sub.hidden = YES;
+        }
+    }
+    for (CALayer *sublayer in combo.layer.sublayers) {
+        if ([sublayer isKindOfClass:CAGradientLayer.class] && !sublayer.hidden) sublayer.hidden = YES;
+    }
+}
+
 // The tab bar: its blur and backing colors sit over the plate.
 static void YMWPClearPivotBar(UIView *bar) {
     static SEL blurSelector, contentSelector, separatorSelector;
@@ -512,11 +616,23 @@ void YMWallpaperClearElementsView(UIView *view, NSString *identifier) {
             @"id.subs.subscriptions_channel_bar",
             @"id.elements.components.filter_chip_bar",
             @"eml.chip_bar_collection",
+            @"eml.subscriptions_chip_bar",
             @"eml.cvr",
             @"eml.vwc", nil];
     });
     if (![identifiers containsObject:identifier]) return;
     YMWPClearColor(view);
+    if ([identifier hasSuffix:@"chip_bar_collection"] || [identifier hasSuffix:@"subscriptions_chip_bar"]) {
+        // The Elements view holding the chips paints the page color behind them.
+        UIView *holder = view.superview;
+        for (int i = 0; i < 3 && holder && ![holder isKindOfClass:UIScrollView.class]; i++, holder = holder.superview) {
+            // (Not laid out yet: anything up to a chip bar's height.)
+            CGFloat limit = view.bounds.size.height > 0 ? view.bounds.size.height + 2 : 120;
+            if (holder.bounds.size.height > limit) break;
+            if (YMWPIsPageBackground(holder.backgroundColor, holder.traitCollection)) holder.backgroundColor = UIColor.clearColor;
+        }
+        return;
+    }
     if (![identifier isEqualToString:@"id.elements.components.filter_chip_bar"]) return;
     // A chip bar: the wallpaper goes behind it, in the (UIKit) row holding it,
     // so a list scrolling under a pinned bar stays hidden. Not inside the
@@ -811,6 +927,38 @@ static void * volatile sWPBaseToken;
 - (void)layoutSubviews { %orig; YMWPPlateSubheader(self); }
 - (void)updateBackgroundColor { %orig; YMWPPlateSubheader(self); }
 - (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPPlateSubheader(self); }
+%end
+%end
+
+// A channel's tabs (Home, Videos, Live, Playlists…), pinned when the page scrolls.
+%group WallpaperTabTitles
+%hook YTTabTitlesView
+- (void)layoutSubviews { %orig; YMWPPlateSubheader(self); }
+- (void)updateBackgroundColor { %orig; YMWPPlateSubheader(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPPlateSubheader(self); }
+%end
+%end
+
+// The header and pinned subheader of Subscriptions, channels and You, with
+// the frosted top bar over them.
+%group WallpaperHeaderCombo
+%hook YTHeaderContentComboView
+- (void)layoutSubviews { %orig; YMWPPlateHeaderContentCombo(self); }
+- (void)updateBackgroundColor { %orig; YMWPPlateHeaderContentCombo(self); }
+- (void)refreshGradientFrostingBlur { %orig; YMWPPlateHeaderContentCombo(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPPlateHeaderContentCombo(self); }
+%end
+%end
+
+// Subscriptions' channel bar and the chips under it (All, Today, Videos…).
+%group WallpaperMySubsFilterHeader
+%hook YTMySubsFilterHeaderView
+- (void)layoutSubviews {
+    %orig;
+    if (!sWPActive || !YMWPIsAppWindow(self.window)) return;
+    YMWPClearPageColors(self);
+    YMWPInstallPlate(self, NO);
+}
 %end
 %end
 
@@ -1124,6 +1272,9 @@ void YMWallpaperOpacityChanged(void) {
     if (objc_getClass("YTFilterChipBarView")) %init(WallpaperFilterChipBar);
     if (objc_getClass("YTChipCloudCell")) %init(WallpaperChipCloud);
     if (objc_getClass("YTSubheaderContainerView")) %init(WallpaperSubheader);
+    if (objc_getClass("YTTabTitlesView")) %init(WallpaperTabTitles);
+    if (objc_getClass("YTHeaderContentComboView")) %init(WallpaperHeaderCombo);
+    if (objc_getClass("YTMySubsFilterHeaderView")) %init(WallpaperMySubsFilterHeader);
     if (objc_getClass("ELMCSSLinearGradient") && objc_getClass("ELMCSSRadialGradient")) %init(WallpaperCSSFades);
     YMWPReloadImage();
 }
