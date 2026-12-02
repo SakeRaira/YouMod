@@ -1,5 +1,7 @@
 #import "Headers.h"
 #import <AVKit/AVKit.h>
+#import <dlfcn.h>
+#import <objc/message.h>
 #import <sys/utsname.h>
 
 // Diagnostics for problems that only show on the device (the share sheet and
@@ -69,6 +71,85 @@ static NSString *YMDiagChain(UIView *view) {
     return [names componentsJoinedByString:@" < "];
 }
 
+#pragma mark - Looking inside iOS's own objects
+
+// A method without arguments that only reads: its value as text (an object
+// as its class). Called only for getters named here, or BOOL ones whose name
+// says it's a question ("is…", "can…"). nil when there's no such method.
+static NSString *YMDiagCall(id object, NSString *name) {
+    SEL selector = NSSelectorFromString(name);
+    if (!object || ![object respondsToSelector:selector]) return nil;
+    Method method = class_getInstanceMethod(object_getClass(object), selector);
+    if (!method || method_getNumberOfArguments(method) != 2) return nil;
+    char type[16] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    switch (type[0]) {
+        case 'B': case 'c': case 'C': return [NSString stringWithFormat:@"%d", (int)((BOOL (*)(id, SEL))objc_msgSend)(object, selector)];
+        case 'i': return [NSString stringWithFormat:@"%d", ((int (*)(id, SEL))objc_msgSend)(object, selector)];
+        case 'I': return [NSString stringWithFormat:@"%u", ((unsigned int (*)(id, SEL))objc_msgSend)(object, selector)];
+        case 'q': case 'l': return [NSString stringWithFormat:@"%lld", ((long long (*)(id, SEL))objc_msgSend)(object, selector)];
+        case 'Q': case 'L': return [NSString stringWithFormat:@"%llu", ((unsigned long long (*)(id, SEL))objc_msgSend)(object, selector)];
+        case 'd': return [NSString stringWithFormat:@"%.2f", ((double (*)(id, SEL))objc_msgSend)(object, selector)];
+        case 'f': return [NSString stringWithFormat:@"%.2f", ((float (*)(id, SEL))objc_msgSend)(object, selector)];
+        case '@': {
+            id value = ((id (*)(id, SEL))objc_msgSend)(object, selector);
+            return value ? NSStringFromClass([value class]) : @"nil";
+        }
+    }
+    return nil;
+}
+
+static BOOL YMDiagIsQuestion(NSString *name) {
+    NSString *bare = [name hasPrefix:@"_"] ? [name substringFromIndex:1] : name;
+    for (NSString *prefix in @[@"is", @"has", @"can", @"should", @"allows", @"requires", @"supports", @"wants", @"needs"]) {
+        if (bare.length > prefix.length && [bare hasPrefix:prefix] && isupper([bare characterAtIndex:prefix.length])) return YES;
+    }
+    return NO;
+}
+
+// The methods of `object`'s classes (up to `stop`) whose names hold one of
+// `words`, one line per class; the questions among them with their answers.
+static void YMDiagMethods(id object, Class stop, NSArray<NSString *> *words, NSMutableArray<NSString *> *lines) {
+    for (Class cls = object_getClass(object); cls && cls != stop && cls != NSObject.class; cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(cls, &count);
+        NSMutableArray<NSString *> *found = [NSMutableArray array];
+        for (unsigned int i = 0; i < count; i++) {
+            NSString *name = NSStringFromSelector(method_getName(methods[i]));
+            NSString *lower = name.lowercaseString;
+            BOOL match = NO;
+            for (NSString *word in words) {
+                if ([lower containsString:word]) { match = YES; break; }
+            }
+            if (!match) continue;
+            char type[16] = {0};
+            method_getReturnType(methods[i], type, sizeof(type));
+            NSString *answer = (method_getNumberOfArguments(methods[i]) == 2 && (type[0] == 'B' || type[0] == 'c') && YMDiagIsQuestion(name))
+                ? YMDiagCall(object, name) : nil;
+            [found addObject:answer ? [NSString stringWithFormat:@"%@=%@", name, answer] : name];
+        }
+        free(methods);
+        if (found.count) [lines addObject:[NSString stringWithFormat:@"  %@: %@", NSStringFromClass(cls), [found componentsJoinedByString:@", "]]];
+    }
+}
+
+// Object ivars and the classes in them.
+static NSString *YMDiagObjectIvars(id object) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (Class cls = object_getClass(object); cls && cls != NSObject.class; cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (!type || type[0] != '@') continue;
+            id value = object_getIvar(object, ivars[i]);
+            [parts addObject:[NSString stringWithFormat:@"%s=%@", ivar_getName(ivars[i]), value ? NSStringFromClass([value class]) : @"nil"]];
+        }
+        free(ivars);
+    }
+    return [parts componentsJoinedByString:@", "];
+}
+
 #pragma mark - Touches
 
 static void YMDiagNoteTouches(UIEvent *event) {
@@ -86,9 +167,11 @@ static void YMDiagNoteTouches(UIEvent *event) {
             [gestures addObject:[NSString stringWithFormat:@"%@(%ld)@%@", NSStringFromClass(gesture.class), (long)gesture.state,
                 gesture.view ? NSStringFromClass(gesture.view.class) : @"nil"]];
         }
-        YMDiagAppend(sYMDiagTouches, [NSString stringWithFormat:@"%@ at %.0f,%.0f window=%@(level %.0f) view=%@ gestures=[%@]",
-            name, point.x, point.y, window ? NSStringFromClass(window.class) : @"nil", window.windowLevel, YMDiagChain(touch.view),
-            [gestures componentsJoinedByString:@", "]], 40);
+        // (Which of the app's layer trees iOS found under the finger.)
+        YMDiagAppend(sYMDiagTouches, [NSString stringWithFormat:@"%@ at %.0f,%.0f ctx=%@ window=%@(level %.0f ctx %@) view=%@ gestures=[%@]",
+            name, point.x, point.y, YMDiagCall(touch, @"_windowServerHitTestContextId") ?: @"?",
+            window ? NSStringFromClass(window.class) : @"nil", window.windowLevel, YMDiagCall(window, @"_contextId") ?: @"?",
+            YMDiagChain(touch.view), [gestures componentsJoinedByString:@", "]], 40);
     }
 }
 
@@ -116,7 +199,103 @@ static NSString *YMDiagIvar(id object, const char *name) {
     return [NSString stringWithFormat:@"(%s)", type];
 }
 
+static NSString *sYMDiagPiP;
+
+static NSString *YMDiagTimeRanges(NSArray<NSValue *> *ranges) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSValue *value in ranges) [parts addObject:YMDiagTimeRange(value.CMTimeRangeValue)];
+    return parts.count ? [parts componentsJoinedByString:@" "] : @"none";
+}
+
+static const char *YMDiagImageOf(Class cls) {
+    Dl_info info;
+    return cls && dladdr((__bridge const void *)cls, &info) ? info.dli_fname : NULL;
+}
+
+// AVKit (or the picture-in-picture frameworks under it) rather than YouTube.
+static BOOL YMDiagIsSystemPiPClass(Class cls) {
+    const char *image = YMDiagImageOf(cls);
+    return image && (strstr(image, "/AVKit.framework/") || strstr(image, "Pegasus") || strstr(image, "PictureInPicture"));
+}
+
+// What picture in picture runs on: YouTube's own frames (sample buffers, where
+// YouTube tells AVKit the range) or an AVPlayer (where AVKit reads the stream
+// itself), the player item, and AVKit's objects behind the controller with
+// what they say about skipping and live streams.
+static void YMDiagCapturePiP(id impl, AVPictureInPictureController *controller) {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    AVPictureInPictureControllerContentSource *source = controller.contentSource;
+    AVPlayerLayer *playerLayer = source.playerLayer;
+    [lines addObject:[NSString stringWithFormat:@" YouTube AVPlayerView=%@ HAMPlayerView=%@ · source playerLayer=%@ sampleBuffer=%@ · linear=%d active=%d",
+        YMDiagCall(impl, @"AVPlayerView") ?: @"-", YMDiagCall(impl, @"HAMPlayerView") ?: @"-",
+        playerLayer ? NSStringFromClass(playerLayer.class) : @"nil", source.sampleBufferDisplayLayer ? @"yes" : @"nil",
+        controller.requiresLinearPlayback, controller.isPictureInPictureActive]];
+    AVPlayer *player = playerLayer.player;
+    AVPlayerItem *item = player.currentItem;
+    if (item) {
+        [lines addObject:[NSString stringWithFormat:@" player %@ rate=%.2f control=%ld · item status=%ld duration=%@ now=%@ seekable=%@ loaded=%@ reverse=%d fastRev=%d fastFwd=%d stepBack=%d stepFwd=%d offsetFromLive=%@ keepOffset=%d",
+            NSStringFromClass(player.class), player.rate, (long)player.timeControlStatus, (long)item.status, YMDiagTime(item.duration),
+            YMDiagTime(item.currentTime), YMDiagTimeRanges(item.seekableTimeRanges), YMDiagTimeRanges(item.loadedTimeRanges),
+            item.canPlayReverse, item.canPlayFastReverse, item.canPlayFastForward, item.canStepBackward, item.canStepForward,
+            YMDiagTime(item.configuredTimeOffsetFromLive), item.automaticallyPreservesTimeOffsetFromLive]];
+    }
+
+    // AVKit's objects: the controller, then what it holds, two levels down.
+    NSArray<NSString *> *words = @[@"skip", @"live", @"seek", @"linear", @"duration", @"timerange", @"playbackstate", @"contenttype", @"scrub", @"interval", @"canplay"];
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:controller];
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSUInteger index = 0; index < queue.count && index < 14 && lines.count < 120; index++) {
+        id object = queue[index];
+        NSUInteger depth = depths[index].unsignedIntegerValue;
+        if ([seen containsObject:object_getClass(object)]) continue;
+        [seen addObject:object_getClass(object)];
+        [lines addObject:[NSString stringWithFormat:@" %@ { %@ }", NSStringFromClass([object class]), YMDiagObjectIvars(object)]];
+        YMDiagMethods(object, nil, words, lines);
+        if (depth >= 2) continue;
+        for (Class cls = object_getClass(object); cls && cls != NSObject.class; cls = class_getSuperclass(cls)) {
+            unsigned int count = 0;
+            Ivar *ivars = class_copyIvarList(cls, &count);
+            for (unsigned int i = 0; i < count; i++) {
+                const char *type = ivar_getTypeEncoding(ivars[i]);
+                if (!type || type[0] != '@') continue;
+                id value = object_getIvar(object, ivars[i]);
+                if (!value || !YMDiagIsSystemPiPClass(object_getClass(value)) || [queue indexOfObjectIdenticalTo:value] != NSNotFound) continue;
+                [queue addObject:value];
+                [depths addObject:@(depth + 1)];
+            }
+            free(ivars);
+        }
+    }
+
+    // AVKit's picture-in-picture classes on this iOS.
+    const char *image = YMDiagImageOf(AVPictureInPictureController.class);
+    unsigned int count = 0;
+    const char **names = image ? objc_copyClassNamesForImage(image, &count) : NULL;
+    NSMutableArray<NSString *> *classes = [NSMutableArray array];
+    for (unsigned int i = 0; i < count && classes.count < 80; i++) {
+        NSString *name = @(names[i]);
+        if ([name containsString:@"PictureInPicture"] || [name containsString:@"PlaybackState"] || [name containsString:@"PlayerController"]) [classes addObject:name];
+    }
+    free(names);
+    [lines addObject:[NSString stringWithFormat:@" AVKit classes: %@", [classes componentsJoinedByString:@", "]]];
+    sYMDiagPiP = [lines componentsJoinedByString:@"\n"];
+}
+
 %hook MLPIPControllerImpl
+- (void)pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController *)controller {
+    %orig;
+    if (!sYMDiagArmed) return;
+    YMDiagLog(@"PiP did start (AVKit)");
+    // (Once playback has settled in the window.)
+    __weak id weakSelf = self;
+    __weak AVPictureInPictureController *weakController = controller;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        id impl = weakSelf;
+        AVPictureInPictureController *pip = weakController;
+        if (impl && pip) YMDiagCapturePiP(impl, pip);
+    });
+}
 - (CMTimeRange)pictureInPictureControllerTimeRangeForPlayback:(AVPictureInPictureController *)controller {
     CMTimeRange range = %orig;
     if (!sYMDiagArmed) return range;
@@ -149,14 +328,40 @@ static NSString *YMDiagSetting(NSString *key) {
     return value ? [value description] : @"-";
 }
 
+// The views that host another process's content, by class (the first of each).
+static NSMutableDictionary<NSString *, UIView *> *sYMDiagHostViews;
+
 static void YMDiagWalk(UIView *view, NSUInteger depth, NSUInteger maxDepth, NSMutableArray<NSString *> *lines) {
-    if (lines.count >= 220) return;
+    if (lines.count >= 300) return;
+    NSString *name = NSStringFromClass(view.class);
+    for (NSString *word in @[@"SceneHosting", @"TouchPassthrough", @"LayerHost", @"ScenePresentation", @"RemoteView", @"Popover"]) {
+        if ([name containsString:word] && !sYMDiagHostViews[name]) sYMDiagHostViews[name] = view;
+    }
     NSMutableString *line = [NSMutableString stringWithString:[@"" stringByPaddingToLength:depth * 2 withString:@" " startingAtIndex:0]];
-    [line appendFormat:@"%@ [%@]", NSStringFromClass(view.class), YMDiagRect([view convertRect:view.bounds toView:nil])];
+    [line appendFormat:@"%@ [%@]", name, YMDiagRect([view convertRect:view.bounds toView:nil])];
     if (view.hidden) [line appendString:@" hidden"];
     if (view.alpha < 0.99) [line appendFormat:@" alpha=%.2f", view.alpha];
     if (!view.userInteractionEnabled) [line appendString:@" noTouch"];
     if (![view.layer isMemberOfClass:CALayer.class]) [line appendFormat:@" layer=%@", NSStringFromClass(view.layer.class)];
+    // (For the render server: whether touches may land on the layer, and
+    // which process's layer tree a host layer shows.)
+    if ([YMDiagCall(view.layer, @"allowsHitTesting") isEqualToString:@"0"]) [line appendString:@" layerNoHit"];
+    NSString *context = YMDiagCall(view.layer, @"contextId");
+    if (context) [line appendFormat:@" ctx=%@", context];
+    if (!CGAffineTransformIsIdentity(view.transform)) [line appendFormat:@" transform=%@", NSStringFromCGAffineTransform(view.transform)];
+    // Layers of its own beside its subviews' (in order, back to front).
+    NSMutableArray<NSString *> *extra = [NSMutableArray array];
+    NSUInteger position = 0;
+    for (CALayer *sublayer in view.layer.sublayers) {
+        if (![sublayer.delegate isKindOfClass:UIView.class]) {
+            NSString *context = YMDiagCall(sublayer, @"contextId");
+            [extra addObject:[NSString stringWithFormat:@"%lu:%@%@%@%@", (unsigned long)position, NSStringFromClass(sublayer.class),
+                sublayer.name ? [NSString stringWithFormat:@"'%@'", sublayer.name] : @"", sublayer.hidden ? @"(hidden)" : @"",
+                context ? [NSString stringWithFormat:@"(ctx %@)", context] : @""]];
+        }
+        position++;
+    }
+    if (extra.count) [line appendFormat:@" layers=[%@]", [extra componentsJoinedByString:@", "]];
     if (view.gestureRecognizers.count) {
         NSMutableArray<NSString *> *gestures = [NSMutableArray array];
         for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
@@ -202,9 +407,9 @@ static NSString *YMDiagReport(void) {
                 if (!controller.presentedViewController) break;
                 controller = controller.presentedViewController;
             }
-            [lines addObject:[NSString stringWithFormat:@"  %@ level=%.0f %@%@%@ alpha=%.2f [%@] %@", NSStringFromClass(window.class), window.windowLevel,
-                window.hidden ? @"hidden" : @"shown", window.isKeyWindow ? @" key" : @"", window.userInteractionEnabled ? @"" : @" noTouch",
-                window.alpha, YMDiagRect(window.frame), [chain componentsJoinedByString:@" > "]]];
+            [lines addObject:[NSString stringWithFormat:@"  %@ level=%.0f ctx=%@ %@%@%@ alpha=%.2f [%@] %@", NSStringFromClass(window.class), window.windowLevel,
+                YMDiagCall(window, @"_contextId") ?: @"?", window.hidden ? @"hidden" : @"shown", window.isKeyWindow ? @" key" : @"",
+                window.userInteractionEnabled ? @"" : @" noTouch", window.alpha, YMDiagRect(window.frame), [chain componentsJoinedByString:@" > "]]];
             if (!window.hidden && controller && controller != window.rootViewController && (!topWindow || window.windowLevel >= topWindow.windowLevel)) {
                 top = controller;
                 topWindow = window;
@@ -223,7 +428,28 @@ static NSString *YMDiagReport(void) {
             [lines addObject:[NSString stringWithFormat:@"  hit %.0f,%.0f -> %@", point.x, point.y, YMDiagChain(hit)]];
         }
         [lines addObject:@"sheet views:"];
-        if (container) YMDiagWalk(container, 1, 12, lines);
+        sYMDiagHostViews = [NSMutableDictionary dictionary];
+        if (container) YMDiagWalk(container, 1, 18, lines);
+        // From the layer that shows the other process up: where a tap in the
+        // middle of the sheet stops.
+        UIView *host = nil;
+        for (NSString *name in sYMDiagHostViews) {
+            if ([name containsString:@"LayerHost"] && ![name containsString:@"Container"]) host = sYMDiagHostViews[name];
+        }
+        if (host) {
+            CGPoint point = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+            [lines addObject:[NSString stringWithFormat:@"from the layer host up, at %.0f,%.0f:", point.x, point.y]];
+            for (UIView *view = host; view && view != container.superview; view = view.superview) {
+                CGPoint local = [view convertPoint:point fromView:nil];
+                UIView *hit = [view hitTest:local withEvent:nil];
+                [lines addObject:[NSString stringWithFormat:@"  %@ inside=%d hit=%@", NSStringFromClass(view.class),
+                    [view pointInside:local withEvent:nil], hit ? NSStringFromClass(hit.class) : @"nil"]];
+            }
+        }
+        [lines addObject:@"host classes:"];
+        for (NSString *name in sYMDiagHostViews) {
+            YMDiagMethods(sYMDiagHostViews[name], UIView.class, @[@"hit", @"touch", @"passthrough", @"interact", @"secur", @"occlu", @"event"], lines);
+        }
     } else {
         [lines addObject:@"top: (nothing presented)"];
     }
@@ -232,6 +458,10 @@ static NSString *YMDiagReport(void) {
     [lines addObjectsFromArray:sYMDiagTouches.count ? sYMDiagTouches : @[@" (none)"]];
     [lines addObject:@"events:"];
     [lines addObjectsFromArray:sYMDiagEvents.count ? sYMDiagEvents : @[@" (none)"]];
+    if (sYMDiagPiP) {
+        [lines addObject:@"pip:"];
+        [lines addObject:sYMDiagPiP];
+    }
     return [lines componentsJoinedByString:@"\n"];
 }
 
