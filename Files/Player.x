@@ -645,6 +645,10 @@ void YouModApplyPrevNextReplacement(YTMainAppControlsOverlayView *overlay) {
 %end
 
 %hook YTColdConfig
+// YouTube restarts the video that played when the app left the foreground as
+// soon as it's back (YTAutoResumeController). With background playback paused
+// from the lock screen, that looks like the last video playing on launch.
+- (BOOL)iosEnableAutoResume { return IS_ENABLED(DisableAutoResume) ? NO : %orig; }
 - (BOOL)isLandscapeEngagementPanelEnabled { return IS_ENABLED(DisablesEngagementPanel) ? NO : %orig; }
 - (BOOL)removeNextPaddleForAllVideos { return IS_ENABLED(HideNextAndPrevButtons) ? YES : %orig; }
 - (BOOL)removePreviousPaddleForAllVideos { return IS_ENABLED(HideNextAndPrevButtons) ? YES : %orig; }
@@ -1296,6 +1300,8 @@ static BOOL YMWatchTransitionIsFromShorts(YTWatchController *watchController) {
 @end
 
 %hook YTWatchLayerViewController
+// Asked by YTAutoResumeController when the app becomes active again.
+- (BOOL)shouldEnableAutoResume { return IS_ENABLED(DisableAutoResume) ? NO : %orig; }
 // invoked when the player view controller is either created or destroyed
 - (void)watchController:(YTWatchController *)watchController didSetPlayerViewController:(YTPlayerViewController *)playerViewController {
     if (playerViewController) {

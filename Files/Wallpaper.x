@@ -612,6 +612,7 @@ static void YMWPClearPivotBar(UIView *bar) {
 // "Elements backdrops" below).
 enum { YMWPRootNone = 0, YMWPRootHeader = 1, YMWPRootRow = 2 };
 static void YMWPMarkBackdropRoot(UIView *view, NSInteger kind);
+static void YMWPMarkAnchor(UIView *view, NSInteger kind);
 
 // Elements (server-built) parts that paint the page color themselves: the
 // channel bar on Subscriptions, filter chip bars, feed video cards, page
@@ -629,25 +630,25 @@ void YMWallpaperClearElementsView(UIView *view, NSString *identifier) {
             @"eml.chip_bar_collection",
             @"eml.subscriptions_chip_bar",
             @"eml.cvr",
-            @"eml.vwc", nil];
+            @"eml.vwc",
+            @"eml.live_chat_text_message", nil];
     });
     if (![identifiers containsObject:identifier]) return;
+    if ([identifier isEqualToString:@"eml.live_chat_text_message"]) {
+        // A live chat line paints the panel's gray behind itself. (Only gray
+        // goes: lines in a color of their own keep it.)
+        YMWPMarkBackdropRoot(view, YMWPRootRow);
+        return;
+    }
     YMWPClearColor(view);
     if ([identifier isEqualToString:@"id.elements.components.page_header"]) {
-        YMWPMarkBackdropRoot(view, YMWPRootHeader);
+        YMWPMarkAnchor(view, YMWPRootHeader);
         return;
     }
     if ([identifier isEqualToString:@"eml.vwc"]) {
         // A list row: views its size, around it (a playlist's reorderable
         // rows) and in it, paint a gray of their own.
-        YMWPMarkBackdropRoot(view, YMWPRootRow);
-        CGSize size = view.bounds.size;
-        UIView *wrapper = view.superview;
-        for (int i = 0; i < 3 && wrapper && size.width >= 100 && ![wrapper isKindOfClass:UIScrollView.class]; i++, wrapper = wrapper.superview) {
-            CGSize wrapperSize = wrapper.bounds.size;
-            if (fabs(wrapperSize.width - size.width) > 2 || fabs(wrapperSize.height - size.height) > 2) break;
-            YMWPMarkBackdropRoot(wrapper, YMWPRootRow);
-        }
+        YMWPMarkAnchor(view, YMWPRootRow);
         return;
     }
     if ([identifier hasSuffix:@"chip_bar_collection"] || [identifier hasSuffix:@"subscriptions_chip_bar"]) {
@@ -834,13 +835,16 @@ static id YMWPFilterContents(CALayer *layer, id contents) {
     return contents;
 }
 
+static void YMWPDropColorIfBackdrop(CALayer *layer) {
+    CGColorRef color = layer.backgroundColor;
+    if (!color || YMWPFilterBackground(layer, color) == color) return;
+    if ([layer.delegate isKindOfClass:UIView.class]) ((UIView *)layer.delegate).backgroundColor = UIColor.clearColor;
+    else layer.backgroundColor = NULL;
+}
+
 // What's already shown inside a new root.
 static void YMWPSweepBackdrop(CALayer *layer, int depth) {
-    CGColorRef color = layer.backgroundColor;
-    if (color && YMWPFilterBackground(layer, color) != color) {
-        if ([layer.delegate isKindOfClass:UIView.class]) ((UIView *)layer.delegate).backgroundColor = UIColor.clearColor;
-        else layer.backgroundColor = NULL;
-    }
+    YMWPDropColorIfBackdrop(layer);
     id contents = layer.contents;
     if (contents && YMWPFilterContents(layer, contents) != contents) layer.contents = nil;
     if (depth <= 0) return;
@@ -854,6 +858,50 @@ static void YMWPMarkBackdropRoot(UIView *view, NSInteger kind) {
     if (!sWPActive || !view) return;
     objc_setAssociatedObject(view.layer, kYMWPRootKey, @(kind), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     YMWPSweepBackdrop(view.layer, kind == YMWPRootHeader ? 6 : 4);
+}
+
+// The identified view of a root (as opposed to the wrappers around it).
+static const void *kYMWPAnchorKey = &kYMWPAnchorKey;
+
+// Views around the anchor that are its size (a cell, a reorderable row, the
+// node holding a header's color) belong to the root too. Needs sizes, so it's
+// done again whenever the anchor is laid out.
+static void YMWPMarkWrappers(UIView *view, NSInteger kind) {
+    CGSize size = view.bounds.size;
+    if (size.width < 100) return;
+    UIView *wrapper = view.superview;
+    for (int i = 0; i < 3 && wrapper && ![wrapper isKindOfClass:UIScrollView.class]; i++, wrapper = wrapper.superview) {
+        CGSize wrapperSize = wrapper.bounds.size;
+        if (fabs(wrapperSize.width - size.width) > 2 || fabs(wrapperSize.height - size.height) > 2) break;
+        YMWPMarkBackdropRoot(wrapper, kind);
+    }
+}
+
+static void YMWPMarkAnchor(UIView *view, NSInteger kind) {
+    if (!sWPActive || !view) return;
+    objc_setAssociatedObject(view.layer, kYMWPAnchorKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YMWPMarkBackdropRoot(view, kind);
+    YMWPMarkWrappers(view, kind);
+}
+
+// A layer just laid out or put on screen. Elements gives a view its color
+// when it's made, before it has a size or sits inside a root, so the check
+// done then lets it through; it's made again here.
+static void YMWPRecheckLayer(CALayer *layer) {
+    if (!sWPActive || layer.bounds.size.width < 100) return;
+    if (objc_getAssociatedObject(layer, kYMWPAnchorKey) && [layer.delegate isKindOfClass:UIView.class]) {
+        YMWPMarkWrappers((UIView *)layer.delegate, [objc_getAssociatedObject(layer, kYMWPRootKey) integerValue]);
+    }
+    YMWPDropColorIfBackdrop(layer);
+    // (A header's backdrop pictures; feed cards are checked as they're drawn.)
+    if (YMWPIsImage(layer.contents) && !layer.sublayers.count && ![layer.delegate isKindOfClass:UIView.class] &&
+        YMWPBackdropOf(layer) == YMWPRootHeader) {
+        layer.contents = nil;
+    }
+}
+
+void YMWallpaperRecheckElementsView(UIView *view) {
+    if (sWPActive && view) YMWPRecheckLayer(view.layer);
 }
 
 #pragma mark - Page fades
@@ -1218,6 +1266,17 @@ static void * volatile sWPBaseToken;
 - (void)setBackgroundColor:(CGColorRef)color {
     %orig(YMWPFilterBackground(self, color));
 }
+// (Elements lays views out after coloring them.)
+- (void)setBounds:(CGRect)bounds {
+    %orig;
+    YMWPRecheckLayer(self);
+}
+%end
+%hook _ASDisplayView
+- (void)setBackgroundColor:(UIColor *)color {
+    if (color && !YMWPFilterBackground(self.layer, color.CGColor)) color = UIColor.clearColor;
+    %orig(color);
+}
 %end
 %end
 
@@ -1476,7 +1535,7 @@ static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSM
     if (big && onScreen && elements.count < 60 && [owner isKindOfClass:UIView.class]) {
         NSString *ident = ((UIView *)owner).accessibilityIdentifier;
         if (ident.length) {
-            [elements addObject:[NSString stringWithFormat:@"%@ [%.0f,%.0f %.0fx%.0f]%@", ident,
+            [elements addObject:[NSString stringWithFormat:@"d%lu %@ [%.0f,%.0f %.0fx%.0f]%@", (unsigned long)depth, ident,
                 frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
                 color && CGColorGetAlpha(color) > 0.01 ? [@" " stringByAppendingString:YMWPColorText(color)] : @""]];
         }
@@ -1485,10 +1544,13 @@ static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSM
         NSString *ident = [owner isKindOfClass:UIView.class] ? ((UIView *)owner).accessibilityIdentifier : nil;
         NSString *controller = [owner isKindOfClass:UIView.class] ? YMWPControllerName(owner) : @"-";
         NSString *parent = [owner isKindOfClass:UIView.class] ? NSStringFromClass(((UIView *)owner).superview.class) : nil;
-        [lines addObject:[NSString stringWithFormat:@"d%lu %@ [%.0f,%.0f %.0fx%.0f] %@ vc=%@ in=%@%@%@",
+        // Inside an Elements root (a header or list row whose backdrop is dropped).
+        NSInteger root = YMWPBackdropOf(layer);
+        NSString *rootText = root == YMWPRootHeader ? @" root=header" : root == YMWPRootRow ? @" root=row" : @"";
+        [lines addObject:[NSString stringWithFormat:@"d%lu %@ [%.0f,%.0f %.0fx%.0f] %@ vc=%@ in=%@%@%@%@",
             (unsigned long)depth, NSStringFromClass([(owner ?: layer) class]),
             frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
-            colorText, controller, parent ?: @"-", ident.length ? @" id=" : @"", ident ?: @""]];
+            colorText, controller, parent ?: @"-", ident.length ? @" id=" : @"", ident ?: @"", rootText]];
     }
     for (CALayer *sublayer in [layer.sublayers copy]) YMWPDiagWalk(sublayer, window, depth + 1, lines, elements, visited, drawn);
 }

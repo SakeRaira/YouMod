@@ -374,6 +374,7 @@
 #define HideFullAction @"YouModHideFullScreenAction"
 #define HideFullvidTitle @"YouModHideFullscreenVideoTitle"
 #define StopAutoplayVideo @"YouModStopAutoplayVideo"
+#define DisableAutoResume @"YouModDisableAutoResume"
 #define HideContentWarning @"YouModHideContentWarning"
 #define AutoFullScreen @"YouModAutoFullScreen"
 #define PortFull @"YouModPortraitFullscreen"
@@ -787,6 +788,7 @@ extern void YMWallpaperDelete(UIViewController *presenter);
 extern void YMWallpaperCopyDiagnostics(void);
 extern void YMWallpaperOpacityChanged(void);
 extern void YMWallpaperClearElementsView(UIView *view, NSString *identifier);
+extern void YMWallpaperRecheckElementsView(UIView *view);
 extern void YMWallpaperClearElementsController(UIViewController *controller, NSString *description);
 extern void YMToastPresent(UIView *parent, UIView *toast, BOOL persistent, NSArray<NSLayoutConstraint *> *constraints);
 extern void YMToastRelayout(UIView *parent);
