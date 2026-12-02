@@ -80,6 +80,7 @@
 "DOWNLOAD_LIBRARY_PRIVATE_AUTH_REASON" = "Authenticate to view private downloads";
 "DOWNLOAD_LIBRARY_PRIVATE_AUTH_UNAVAILABLE" = "Set up Face ID, Touch ID, or a device passcode to open Private.";
 "DOWNLOAD_LIBRARY_PRIVATE_AUTH_FAILED" = "Authentication failed. Private downloads remain locked.";
+"DOWNLOAD_LIBRARY_SORT_TITLE" = "Sort videos by";
 "DOWNLOAD_LIBRARY_SORT_NEWEST" = "Newest";
 "DOWNLOAD_LIBRARY_SORT_OLDEST" = "Oldest";
 "DOWNLOAD_LIBRARY_SORT_LARGEST" = "Largest";

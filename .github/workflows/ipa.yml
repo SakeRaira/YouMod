@@ -320,6 +320,10 @@ jobs:
         if: ${{ inputs.iosgridview }}
         run: git clone --quiet --depth=1 https://github.com/TributeOne/IOSGridView.git
 
+      # Japanese strings the cloned tweaks lack (see YouMod/tools/l10n/apply.py)
+      - name: Add translations to the tweaks
+        run: python3 YouMod/tools/l10n/apply.py .
+
       - name: Build YouMod
         run: |
           cd YouMod

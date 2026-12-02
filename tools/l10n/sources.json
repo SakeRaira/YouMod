@@ -1,0 +1,11 @@
+{
+  "VolumeBoostYT": {
+    "Tweak.x": [
+      ["Enable VolumeBoostYT", "VolumeBoostYTを有効化"],
+      ["Allow custom right-edge pan volume gesture", "画面の右端を上下にスワイプして音量を調整するジェスチャーを使えるようにします"]
+    ],
+    "YTVolumeHUD.m": [
+      ["App Vol: %.0f%%", "アプリの音量: %.0f%%"]
+    ]
+  }
+}
