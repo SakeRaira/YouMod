@@ -85,6 +85,7 @@
 #import "Headers/YTPlayerBarRectangleDecorationView.h"
 #import "Headers/ELMNodeController.h"
 #import "Headers/ELMImageNode.h"
+#import "Headers/ELMTextNode.h"
 #import <objc/runtime.h>
 #import "Headers/GPBMessage.h"
 
@@ -309,6 +310,7 @@
 #define HideSurveys @"YouModHideSurveys"
 #define HideRelatedVideos @"YouModHideRelatedVideos"
 #define DeArrowEnabled @"YouModDeArrowEnabled"
+#define ShowChannelName @"YouModShowChannelName"
 // Player
 #define WifiQualityIndex @"YouModWifiQualityIndex"
 #define CellQualityIndex @"YouModCellQualityIndex"

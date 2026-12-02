@@ -284,6 +284,8 @@
 "HIDE_SPONSOR_BUTTON_DESC" = "Hide the sponsor button under the video and in the Shorts overlay.";
 "DEARROW_THUMBNAILS" = "DeArrow thumbnails";
 "DEARROW_THUMBNAILS_DESC" = "Replace video thumbnails with DeArrow thumbnails or random-time screenshots.";
+"SHOW_CHANNEL_NAME" = "Channel names instead of handles";
+"SHOW_CHANNEL_NAME_DESC" = "Shows the channel name instead of the @handle under videos in feeds. Each channel's name is looked up once and cached.";
 "HOLD_TO_SPEED" = "Hold to speed";
 "HOLD_TO_SPEED_DESC" = "Uses custom hold to speed playback rate.";
 "HIDE_AUTOPLAY" = "Hide autoplay switch";

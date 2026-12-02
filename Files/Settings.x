@@ -286,6 +286,7 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"HIDE_SEARCH_HISTORY"), YMLOC(@"HIDE_SEARCH_HISTORY_DESC"), HideSearchHis),
             YMToggle(YMLOC(@"HIDE_SPONSOR_BUTTON"), YMLOC(@"HIDE_SPONSOR_BUTTON_DESC"), HideSponsorButton),
             YMToggle(YMLOC(@"DEARROW_THUMBNAILS"), YMLOC(@"DEARROW_THUMBNAILS_DESC"), DeArrowEnabled),
+            YMToggle(YMLOC(@"SHOW_CHANNEL_NAME"), YMLOC(@"SHOW_CHANNEL_NAME_DESC"), ShowChannelName),
     ];
     YMRegisterSettingsGroup(YMLOC(@"FEED"), feedItems);
 
