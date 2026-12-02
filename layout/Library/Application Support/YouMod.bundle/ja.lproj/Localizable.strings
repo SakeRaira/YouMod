@@ -249,8 +249,9 @@
 "WALLPAPER_DELETE_CONFIRM" = "背景画像を削除しますか？";
 "WALLPAPER_OPACITY" = "画像の不透明度";
 "COPY_WALLPAPER_DIAGNOSTICS" = "背景の診断情報をコピー";
-"COPY_WALLPAPER_DIAGNOSTICS_DESC" = "今の画面で画像を隠しているものの一覧をコピーします。不具合の報告用です。";
-"WALLPAPER_DIAGNOSTICS_COPIED" = "背景の診断情報をコピーしました";
+"COPY_WALLPAPER_DIAGNOSTICS_DESC" = "タップしたあと、調べたい画面でスクリーンショットを撮ると、その画面で画像を隠しているものの一覧をコピーします。撮るたびに画面が追加され（最大5画面）、YouTubeを再起動するまで続きます。不具合の報告用です。";
+"WALLPAPER_DIAGNOSTICS_COPIED" = "背景の診断情報をコピーしました（%lu画面分）";
+"WALLPAPER_DIAGNOSTICS_ARMED" = "調べたい画面でスクリーンショットを撮ってください";
 "WALLPAPER_SAVED" = "背景画像を保存しました";
 "WALLPAPER_RESTART" = "画像を保存しました。表示するには YouTube を再起動してください。";
 "WALLPAPER_INVALID" = "画像を選んでください。";

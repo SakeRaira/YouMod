@@ -37,6 +37,12 @@
 @interface YTFilterChipBarView : UIView
 @end
 
+@interface YTChipCloudCell : UICollectionViewCell
+@end
+
+@interface YTSubheaderContainerView : UIView
+@end
+
 static const void *kYMWPPlateKey = &kYMWPPlateKey;
 static const void *kYMWPSourceKey = &kYMWPSourceKey;
 static const void *kYMWPPickerDelegateKey = &kYMWPPickerDelegateKey;
@@ -290,15 +296,21 @@ static void YMWPInstallPlate(UIView *host, BOOL bar) {
 }
 
 @interface YMWallpaperBackdropView : UIView
+- (instancetype)initWithFrame:(CGRect)frame bar:(BOOL)bar;
 @end
 
 @implementation YMWallpaperBackdropView
 - (instancetype)initWithFrame:(CGRect)frame {
+    return [self initWithFrame:frame bar:NO];
+}
+- (instancetype)initWithFrame:(CGRect)frame bar:(BOOL)bar {
     if ((self = [super initWithFrame:frame])) {
         self.userInteractionEnabled = NO;
         self.isAccessibilityElement = NO;
         self.accessibilityElementsHidden = YES;
-        objc_setAssociatedObject(self, kYMWPPlateKey, [YMWallpaperPlateLayer new], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YMWallpaperPlateLayer *plate = [YMWallpaperPlateLayer new];
+        plate.bar = bar;
+        objc_setAssociatedObject(self, kYMWPPlateKey, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [sWPHosts addObject:self];
     }
     return self;
@@ -318,6 +330,43 @@ static void YMWPInstallBackdrop(UICollectionView *list) {
         return;
     }
     YMWPInstallPlate(background, NO); // YouTube's own back: the plate goes at its bottom
+}
+
+static const void *kYMWPBackdropKey = &kYMWPBackdropKey;
+
+// A backdrop view inside `container`, resized with it: at the back, or (with
+// `front`) over the container's other children, for a container that is
+// itself only backing (a navigation bar's background).
+static void YMWPInstallBackdropIn(UIView *container, BOOL bar, BOOL front) {
+    if (!sWPActive || !container || !YMWPIsAppWindow(container.window)) return;
+    YMWallpaperBackdropView *backdrop = objc_getAssociatedObject(container, kYMWPBackdropKey);
+    if (!backdrop) {
+        backdrop = [[YMWallpaperBackdropView alloc] initWithFrame:container.bounds bar:bar];
+        backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        objc_setAssociatedObject(container, kYMWPBackdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (backdrop.superview != container) {
+        backdrop.frame = container.bounds;
+        if (front) [container addSubview:backdrop];
+        else [container insertSubview:backdrop atIndex:0];
+    } else if (front && container.subviews.lastObject != backdrop) {
+        [container bringSubviewToFront:backdrop];
+    } else if (!front && container.subviews.firstObject != backdrop) {
+        [container sendSubviewToBack:backdrop];
+    }
+    if (!CGRectEqualToRect(backdrop.frame, container.bounds)) backdrop.frame = container.bounds;
+}
+
+// A navigation bar (settings): the wallpaper goes over UIKit's own backing,
+// which reaches up under the status bar, so the page it covers stays hidden.
+static void YMWPPlateNavigationBar(UINavigationBar *bar) {
+    if (!bar || bar.hidden || !YMWPIsAppWindow(bar.window)) return;
+    for (UIView *sub in bar.subviews) {
+        if ([NSStringFromClass(sub.class) containsString:@"BarBackground"]) {
+            YMWPInstallBackdropIn(sub, YES, YES);
+            return;
+        }
+    }
 }
 
 static UICollectionView *YMWPListOf(UIViewController *controller) {
@@ -353,10 +402,11 @@ static void YMWPConsiderController(UIViewController *controller) {
         YMWPSourceFor(window);
         return;
     }
-    static Class watchNextClass;
+    static Class watchNextClass, searchClass;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         watchNextClass = objc_getClass("YTWatchNextResultsViewController");
+        searchClass = objc_getClass("YTSearchViewController");
     });
     if (watchNextClass && [controller isKindOfClass:watchNextClass]) {
         UICollectionView *list = YMWPListOf(controller);
@@ -368,11 +418,17 @@ static void YMWPConsiderController(UIViewController *controller) {
     UIViewController *parent = controller.parentViewController;
     BOOL screen = [parent isKindOfClass:UINavigationController.class];
     BOOL modal = !parent && controller.presentingViewController && !YMWPIsSeeThrough(controller);
-    if (!screen && !modal) return;
+    // Search (history and suggestions) opens over the page it came from.
+    BOOL search = searchClass && [controller isKindOfClass:searchClass];
+    if (!screen && !modal && !search) return;
     if ([view isKindOfClass:UICollectionView.class]) {
         YMWPInstallBackdrop((UICollectionView *)view);
     } else {
         YMWPInstallPlate(view, NO);
+    }
+    if (screen) {
+        UINavigationController *navigation = (UINavigationController *)parent;
+        if (!navigation.navigationBarHidden) YMWPPlateNavigationBar(navigation.navigationBar);
     }
 }
 
@@ -400,6 +456,23 @@ static void YMWPClearBackground(UIView *view) {
         if (wrapperSize.height > size.height + 2 || wrapperSize.width > size.width + 2) break;
         YMWPClearColor(wrapper);
     }
+}
+
+// A header over a list: its page color goes and it gets a plate, so whatever
+// scrolls under it (when it's pinned) stays hidden behind the wallpaper.
+static void YMWPPlateHeader(UIView *view) {
+    if (!sWPActive || !view || !YMWPIsAppWindow(view.window)) return;
+    YMWPClearBackground(view);
+    YMWPInstallPlate(view, YES);
+}
+
+// The pinned subheader (chips, sort menus): its frosted blur goes too.
+static void YMWPPlateSubheader(UIView *view) {
+    if (!sWPActive || !view || !YMWPIsAppWindow(view.window)) return;
+    for (UIView *sub in view.subviews) {
+        if ([sub isKindOfClass:UIVisualEffectView.class] && !sub.hidden) sub.hidden = YES;
+    }
+    YMWPPlateHeader(view);
 }
 
 // The tab bar: its blur and backing colors sit over the plate.
@@ -444,7 +517,17 @@ void YMWallpaperClearElementsView(UIView *view, NSString *identifier) {
     });
     if (![identifiers containsObject:identifier]) return;
     YMWPClearColor(view);
-    if ([identifier isEqualToString:@"id.elements.components.filter_chip_bar"]) YMWPClearColor(view.superview);
+    if (![identifier isEqualToString:@"id.elements.components.filter_chip_bar"]) return;
+    // A chip bar: the wallpaper goes behind it, in the (UIKit) row holding it,
+    // so a list scrolling under a pinned bar stays hidden. Not inside the
+    // Elements view itself: a plate there would cover what it draws.
+    UIView *row = view.superview;
+    YMWPClearColor(row);
+    if (!row || [row isKindOfClass:UIScrollView.class] || [NSStringFromClass(row.class) hasPrefix:@"_AS"]) return;
+    // (Sizes may not be laid out yet; a bar plate that grows past a third of
+    // the screen hides itself anyway.)
+    if (row.bounds.size.height > 120) return;
+    YMWPInstallBackdropIn(row, YES, NO);
 }
 
 void YMWallpaperClearElementsController(UIViewController *controller, NSString *description) {
@@ -468,21 +551,64 @@ static BOOL YMWPIsPageColor(CGFloat r, CGFloat g, CGFloat b) {
     return high - low <= 0.03 && high >= 9 / 255.0 && high <= 22 / 255.0;
 }
 
-static BOOL YMWPIsPageFade(NSArray *colors) {
-    if (!sWPActive || colors.count < 2) return NO;
-    BOOL page = NO;
-    for (id object in colors) {
-        CGColorRef cgColor = NULL;
-        if ([object isKindOfClass:UIColor.class]) cgColor = ((UIColor *)object).CGColor;
-        else if (object && CFGetTypeID((__bridge CFTypeRef)object) == CGColorGetTypeID()) cgColor = (__bridge CGColorRef)object;
-        if (!cgColor) return NO;
-        CGFloat r = 0, g = 0, b = 0, a = 0;
-        if (![[UIColor colorWithCGColor:cgColor] getRed:&r green:&g blue:&b alpha:&a]) return NO;
-        if (a <= 0.02) continue;
-        if (MAX(r, MAX(g, b)) > 0.4) return NO;
-        if (a >= 0.95 && YMWPIsPageColor(r, g, b)) page = YES;
+static const char * volatile sWPGradientColorClass; // what Elements gradients hold, for diagnostics
+
+// A gradient stop as RGBA: UIColor, CGColor, or an ARGB number (Elements).
+static BOOL YMWPStopRGBA(id object, CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
+    if ([object isKindOfClass:NSNumber.class]) {
+        uint32_t argb = [(NSNumber *)object unsignedIntValue];
+        *a = (argb >> 24) / 255.0;
+        *r = ((argb >> 16) & 0xFF) / 255.0;
+        *g = ((argb >> 8) & 0xFF) / 255.0;
+        *b = (argb & 0xFF) / 255.0;
+        return YES;
     }
-    return page;
+    CGColorRef cgColor = NULL;
+    if ([object isKindOfClass:UIColor.class]) cgColor = ((UIColor *)object).CGColor;
+    else if (object && CFGetTypeID((__bridge CFTypeRef)object) == CGColorGetTypeID()) cgColor = (__bridge CGColorRef)object;
+    if (!cgColor) return NO;
+    return [[UIColor colorWithCGColor:cgColor] getRed:r green:g blue:b alpha:a];
+}
+
+// `tints`: also a dark tinted gradient that doesn't end in the page color
+// (the colored glow at the top of the You page). Shades of pure black alone
+// never count: those are scrims over pictures.
+static BOOL YMWPIsPageFadeColors(NSArray *colors, BOOL tints) {
+    if (!sWPActive || ![colors isKindOfClass:NSArray.class] || colors.count < 2) return NO;
+    BOOL page = NO, tinted = NO;
+    for (id object in colors) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if (!YMWPStopRGBA(object, &r, &g, &b, &a)) return NO;
+        if (a <= 0.02) continue;
+        CGFloat high = MAX(r, MAX(g, b));
+        if (high > 0.4) return NO;
+        if (a >= 0.95 && YMWPIsPageColor(r, g, b)) page = YES;
+        if (high >= 9 / 255.0) tinted = YES;
+    }
+    return page || (tints && tinted);
+}
+
+static BOOL YMWPIsPageFade(NSArray *colors) {
+    return YMWPIsPageFadeColors(colors, NO);
+}
+
+// Elements' CSS gradients (newer pages): their colors are a plain property.
+static BOOL YMWPIsPageFadeCSS(id gradient) {
+    if (!sWPActive) return NO;
+    NSArray *colors = ((id (*)(id, SEL))objc_msgSend)(gradient, @selector(colors));
+    if (!sWPGradientColorClass && [colors isKindOfClass:NSArray.class] && colors.count) {
+        sWPGradientColorClass = class_getName(object_getClass(colors.firstObject));
+    }
+    if (!YMWPIsPageFadeColors(colors, YES)) return NO;
+    sWPFadesSkipped++;
+    return YES;
+}
+
+static UIImage *YMWPClearImage(CGSize size, CGFloat scale) {
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = scale > 0 ? scale : 1;
+    format.opaque = NO;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {}];
 }
 
 static const void *kYMWPFadeKey = &kYMWPFadeKey;
@@ -620,33 +746,71 @@ static void * volatile sWPBaseToken;
 %end
 %end
 
-// Headers over lists that paint the page color themselves: the channel avatar
-// bar on Subscriptions, the sort menus (all subscriptions, channel tabs) and
-// filter chip bars. One group each, installed only if YouTube has the class.
+%group WallpaperCSSFades
+%hook ELMCSSLinearGradient
+- (void)drawInContext:(CGContextRef)context rect:(CGRect)rect isRTL:(BOOL)isRTL {
+    if (!YMWPIsPageFadeCSS(self)) %orig;
+}
+- (UIImage *)imageWithSize:(CGSize)size cornerRadius:(CGFloat)cornerRadius maskedCorners:(NSUInteger)maskedCorners scale:(CGFloat)scale isRTL:(BOOL)isRTL {
+    if (size.width >= 1 && size.height >= 1 && YMWPIsPageFadeCSS(self)) return YMWPClearImage(size, scale);
+    return %orig;
+}
+%end
+
+%hook ELMCSSRadialGradient
+- (void)drawInContext:(CGContextRef)context rect:(CGRect)rect isRTL:(BOOL)isRTL {
+    if (!YMWPIsPageFadeCSS(self)) %orig;
+}
+- (UIImage *)imageWithSize:(CGSize)size cornerRadius:(CGFloat)cornerRadius maskedCorners:(NSUInteger)maskedCorners scale:(CGFloat)scale isRTL:(BOOL)isRTL {
+    if (size.width >= 1 && size.height >= 1 && YMWPIsPageFadeCSS(self)) return YMWPClearImage(size, scale);
+    return %orig;
+}
+%end
+%end
+
+// Headers over lists: the channel avatar bar on Subscriptions, the sort menus
+// (all subscriptions, channel tabs), filter chip bars and the pinned
+// subheader that holds them. Their own page color goes and they get a plate,
+// so a list scrolling under a pinned one stays hidden behind the wallpaper.
+// One group each, installed only if YouTube has the class.
 %group WallpaperChannelListSubMenu
 %hook YTChannelListSubMenuView
-- (void)layoutSubviews { %orig; YMWPClearBackground(self); }
-- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPClearBackground(self); }
+- (void)layoutSubviews { %orig; YMWPPlateHeader(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPPlateHeader(self); }
 %end
 %end
 
 %group WallpaperChannelSubMenu
 %hook YTChannelSubMenuView
-- (void)layoutSubviews { %orig; YMWPClearBackground(self); }
-- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPClearBackground(self); }
+- (void)layoutSubviews { %orig; YMWPPlateHeader(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPPlateHeader(self); }
 %end
 %end
 
 %group WallpaperSortFilterHeader
 %hook YTSortFilterHeaderView
-- (void)layoutSubviews { %orig; YMWPClearBackground(self); }
-- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPClearBackground(self); }
+- (void)layoutSubviews { %orig; YMWPPlateHeader(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPPlateHeader(self); }
 %end
 %end
 
 %group WallpaperFilterChipBar
 %hook YTFilterChipBarView
-- (void)layoutSubviews { %orig; YMWPClearBackground(self); }
+- (void)layoutSubviews { %orig; YMWPPlateHeader(self); }
+%end
+%end
+
+%group WallpaperChipCloud
+%hook YTChipCloudCell
+- (void)layoutSubviews { %orig; YMWPPlateHeader(self); }
+%end
+%end
+
+%group WallpaperSubheader
+%hook YTSubheaderContainerView
+- (void)layoutSubviews { %orig; YMWPPlateSubheader(self); }
+- (void)updateBackgroundColor { %orig; YMWPPlateSubheader(self); }
+- (void)pageStyleDidChange:(NSInteger)pageStyle { %orig; YMWPPlateSubheader(self); }
 %end
 %end
 
@@ -801,14 +965,18 @@ static NSString *YMWPControllerName(UIView *view) {
 }
 
 // Big opaque surfaces left in the window: what still covers the wallpaper.
-static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSMutableArray<NSString *> *lines, NSUInteger *visited) {
+// Also collects the Elements identifiers of big views, to name what's where.
+static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSMutableArray<NSString *> *lines, NSMutableOrderedSet<NSString *> *elements, NSUInteger *visited) {
     if (*visited > 8000 || lines.count >= 160) return;
     (*visited)++;
     if (layer.hidden || layer.opacity < 0.01) return;
-    if ([layer isKindOfClass:YMWallpaperPlateLayer.class] || [layer.delegate isKindOfClass:YMWallpaperView.class]) return;
+    if ([layer isKindOfClass:YMWallpaperPlateLayer.class] || [layer.delegate isKindOfClass:YMWallpaperView.class] ||
+        [layer.delegate isKindOfClass:YMWallpaperBackdropView.class]) return;
     CGRect frame = [layer convertRect:layer.bounds toLayer:window.layer];
     CGSize size = window.bounds.size;
     BOOL big = (frame.size.width >= size.width * 0.6 && frame.size.height >= 24) || frame.size.width * frame.size.height >= size.width * size.height * 0.08;
+    BOOL onScreen = CGRectIntersectsRect(frame, window.bounds);
+    id owner = layer.delegate;
     CGColorRef color = layer.backgroundColor;
     NSString *colorText = nil;
     if (big && color && CGColorGetAlpha(color) >= 0.5) {
@@ -817,9 +985,18 @@ static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSM
         NSMutableArray *stops = [NSMutableArray array];
         for (id stop in ((CAGradientLayer *)layer).colors) [stops addObject:YMWPColorText((__bridge CGColorRef)stop)];
         colorText = [NSString stringWithFormat:@"gradient(%@)", [stops componentsJoinedByString:@" "]];
+    } else if (big && ([NSStringFromClass(layer.class) containsString:@"Gradient"] || [NSStringFromClass([owner class]) containsString:@"Gradient"])) {
+        colorText = @"gradient-view";
     }
-    if (colorText && CGRectIntersectsRect(frame, window.bounds)) {
-        id owner = layer.delegate;
+    if (big && onScreen && elements.count < 60 && [owner isKindOfClass:UIView.class]) {
+        NSString *ident = ((UIView *)owner).accessibilityIdentifier;
+        if (ident.length) {
+            [elements addObject:[NSString stringWithFormat:@"%@ [%.0f,%.0f %.0fx%.0f]%@", ident,
+                frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
+                color && CGColorGetAlpha(color) > 0.01 ? [@" " stringByAppendingString:YMWPColorText(color)] : @""]];
+        }
+    }
+    if (colorText && onScreen) {
         NSString *ident = [owner isKindOfClass:UIView.class] ? ((UIView *)owner).accessibilityIdentifier : nil;
         NSString *controller = [owner isKindOfClass:UIView.class] ? YMWPControllerName(owner) : @"-";
         NSString *parent = [owner isKindOfClass:UIView.class] ? NSStringFromClass(((UIView *)owner).superview.class) : nil;
@@ -828,10 +1005,25 @@ static void YMWPDiagWalk(CALayer *layer, UIWindow *window, NSUInteger depth, NSM
             frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
             colorText, controller, parent ?: @"-", ident.length ? @" id=" : @"", ident ?: @""]];
     }
-    for (CALayer *sublayer in [layer.sublayers copy]) YMWPDiagWalk(sublayer, window, depth + 1, lines, visited);
+    for (CALayer *sublayer in [layer.sublayers copy]) YMWPDiagWalk(sublayer, window, depth + 1, lines, elements, visited);
 }
 
-void YMWallpaperCopyDiagnostics(void) {
+// The screens on show: presented chain, each navigation stack's top.
+static NSString *YMWPControllerChain(UIWindow *window) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (UIViewController *controller = window.rootViewController; controller && parts.count < 8; controller = controller.presentedViewController) {
+        NSMutableString *part = [NSStringFromClass(controller.class) mutableCopy];
+        if (controller.presentingViewController) [part appendFormat:@"(style %ld)", (long)controller.modalPresentationStyle];
+        if ([controller isKindOfClass:UINavigationController.class]) {
+            UINavigationController *navigation = (UINavigationController *)controller;
+            [part appendFormat:@" top=%@ bar=%@", NSStringFromClass(navigation.topViewController.class), navigation.navigationBarHidden ? @"hidden" : @"shown"];
+        }
+        [parts addObject:part];
+    }
+    return [parts componentsJoinedByString:@" > "];
+}
+
+static NSString *YMWPDiagnosticsText(void) {
     UIWindow *window = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
@@ -846,21 +1038,60 @@ void YMWallpaperCopyDiagnostics(void) {
         sWPActive, YMWPPortalClass() != nil,
         sWPImage ? [NSString stringWithFormat:@"%.0fx%.0f", sWPImage.size.width, sWPImage.size.height] : @"none",
         sWPOpacity * 100, NSStringFromClass(window.class), NSStringFromClass(window.rootViewController.class), YMWPIsAppWindow(window)]];
+    [lines addObject:[NSString stringWithFormat:@"screens: %@", YMWPControllerChain(window)]];
     NSCountedSet *hosts = [NSCountedSet set];
     for (UIView *host in sWPHosts.allObjects) {
-        if (host.window) [hosts addObject:NSStringFromClass(host.class)];
+        if (!host.window) continue;
+        NSString *name = NSStringFromClass(host.class);
+        // A backdrop is named after what holds it.
+        if ([host isKindOfClass:YMWallpaperBackdropView.class]) name = [@"Backdrop@" stringByAppendingString:NSStringFromClass(host.superview.class)];
+        [hosts addObject:name];
     }
     NSMutableArray *hostTexts = [NSMutableArray array];
     for (NSString *name in hosts) [hostTexts addObject:[NSString stringWithFormat:@"%@x%lu", name, (unsigned long)[hosts countForObject:name]]];
     [lines addObject:[NSString stringWithFormat:@"plates: %@", hostTexts.count ? [hostTexts componentsJoinedByString:@", "] : @"none"]];
-    [lines addObject:[NSString stringWithFormat:@"page token=%d fades skipped=%lu",
-        sWPBaseToken != NULL, (unsigned long)sWPFadesSkipped]];
+    const char *gradientColorClass = sWPGradientColorClass;
+    [lines addObject:[NSString stringWithFormat:@"page token=%d fades skipped=%lu css colors=%s",
+        sWPBaseToken != NULL, (unsigned long)sWPFadesSkipped, gradientColorClass ?: "-"]];
     [lines addObject:@"opaque surfaces:"];
     NSUInteger visited = 0;
-    if (window) YMWPDiagWalk(window.layer, window, 0, lines, &visited);
+    NSMutableOrderedSet<NSString *> *elements = [NSMutableOrderedSet orderedSet];
+    if (window) YMWPDiagWalk(window.layer, window, 0, lines, elements, &visited);
     [lines addObject:[NSString stringWithFormat:@"(%lu layers)", (unsigned long)visited]];
-    UIPasteboard.generalPasteboard.string = [lines componentsJoinedByString:@"\n"];
-    YouModShowPill(LOC(@"WALLPAPER_DIAGNOSTICS_COPIED"), YES);
+    if (elements.count) {
+        [lines addObject:@"elements:"];
+        [lines addObjectsFromArray:elements.array];
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+// Diagnostics are taken by screenshot: the button in settings arms it, then
+// each screenshot adds the screen it shows (the last few are kept) and copies
+// them all, until YouTube restarts.
+static NSMutableArray<NSString *> *sWPDiagLog;
+static id sWPDiagObserver;
+
+static void YMWPCaptureDiagnostics(void) {
+    NSString *text = YMWPDiagnosticsText();
+    static NSUInteger captured;
+    captured++;
+    [sWPDiagLog addObject:[NSString stringWithFormat:@"=== #%lu ===\n%@", (unsigned long)captured, text]];
+    while (sWPDiagLog.count > 5) [sWPDiagLog removeObjectAtIndex:0];
+    UIPasteboard.generalPasteboard.string = [sWPDiagLog componentsJoinedByString:@"\n\n"];
+    YouModShowPill([NSString stringWithFormat:LOC(@"WALLPAPER_DIAGNOSTICS_COPIED"), (unsigned long)sWPDiagLog.count], YES);
+}
+
+void YMWallpaperCopyDiagnostics(void) {
+    if (!sWPDiagObserver) {
+        sWPDiagLog = [NSMutableArray array];
+        // queue:nil: runs where the notification is posted (the main thread),
+        // never making the poster wait for another queue.
+        sWPDiagObserver = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationUserDidTakeScreenshotNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+            if (NSThread.isMainThread) YMWPCaptureDiagnostics();
+            else dispatch_async(dispatch_get_main_queue(), ^{ YMWPCaptureDiagnostics(); });
+        }];
+    }
+    YouModShowPill(LOC(@"WALLPAPER_DIAGNOSTICS_ARMED"), YES);
 }
 
 // The opacity slider moved (called by the settings page, on the main thread).
@@ -891,5 +1122,8 @@ void YMWallpaperOpacityChanged(void) {
     if (objc_getClass("YTChannelSubMenuView")) %init(WallpaperChannelSubMenu);
     if (objc_getClass("YTSortFilterHeaderView")) %init(WallpaperSortFilterHeader);
     if (objc_getClass("YTFilterChipBarView")) %init(WallpaperFilterChipBar);
+    if (objc_getClass("YTChipCloudCell")) %init(WallpaperChipCloud);
+    if (objc_getClass("YTSubheaderContainerView")) %init(WallpaperSubheader);
+    if (objc_getClass("ELMCSSLinearGradient") && objc_getClass("ELMCSSRadialGradient")) %init(WallpaperCSSFades);
     YMWPReloadImage();
 }

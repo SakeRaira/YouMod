@@ -249,8 +249,9 @@
 "WALLPAPER_DELETE_CONFIRM" = "Delete background image?";
 "WALLPAPER_OPACITY" = "Image opacity";
 "COPY_WALLPAPER_DIAGNOSTICS" = "Copy background diagnostics";
-"COPY_WALLPAPER_DIAGNOSTICS_DESC" = "Copies a list of what still covers the picture on the current screen, for reporting problems.";
-"WALLPAPER_DIAGNOSTICS_COPIED" = "Background diagnostics copied";
+"COPY_WALLPAPER_DIAGNOSTICS_DESC" = "After tapping, take a screenshot on the screen to check: a list of what still covers the picture there is copied. Each screenshot adds its screen (up to 5) until YouTube restarts. For reporting problems.";
+"WALLPAPER_DIAGNOSTICS_COPIED" = "Background diagnostics copied (%lu screens)";
+"WALLPAPER_DIAGNOSTICS_ARMED" = "Now take a screenshot on the screen to check";
 "WALLPAPER_SAVED" = "Background image saved";
 "WALLPAPER_RESTART" = "Image saved. Restart YouTube to show it.";
 "WALLPAPER_INVALID" = "Choose an image.";
