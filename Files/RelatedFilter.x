@@ -360,13 +360,21 @@ static void YMRVLearnFromResponse(id response) {
 
 #pragma mark - Filtering
 
+// The playing video's channel. YouTube 21.x's player controller doesn't always
+// answer -playerResponse (opening a video from the feed crashed on it), so
+// every step is asked first.
 static NSString *YMRVPlayerChannel(void) {
-    YTPlayerViewController *player = YouModCurrentPlayerViewController;
+    id player = YouModCurrentPlayerViewController;
     if (!player) return nil;
-    YTPlayerResponse *response = [player respondsToSelector:@selector(contentPlayerResponse)] ? [player contentPlayerResponse] : nil;
-    if (!response) response = [player playerResponse];
-    NSString *channelID = response.playerData.videoDetails.channelId;
-    return channelID.length > 0 ? channelID : nil;
+    @try {
+        for (NSString *name in @[@"contentPlayerResponse", @"playerResponse"]) {
+            id response = YMRVObject(player, name);
+            id channelID = YMRVObject(YMRVObject(YMRVObject(response, @"playerData"), @"videoDetails"), @"channelId");
+            if ([channelID isKindOfClass:NSString.class] && [channelID length] > 0) return channelID;
+        }
+    } @catch (__unused id exception) {
+    }
+    return nil;
 }
 
 static id YMRVElementOfItem(id item) {
