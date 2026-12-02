@@ -50,6 +50,12 @@
 @interface YTMySubsFilterHeaderView : UIView
 @end
 
+@interface YTDirectionalLightMetalView : UIView // an MTKView
+@end
+
+@interface _ASDisplayLayer : CALayer
+@end
+
 static const void *kYMWPPlateKey = &kYMWPPlateKey;
 static const void *kYMWPSourceKey = &kYMWPSourceKey;
 static const void *kYMWPPickerDelegateKey = &kYMWPPickerDelegateKey;
@@ -651,6 +657,116 @@ void YMWallpaperClearElementsController(UIViewController *controller, NSString *
     YMWPClearColor(view.subviews.firstObject);
 }
 
+#pragma mark - Feed cards
+
+// Samples down the middle of a picture (top, center, bottom) as
+// unpremultiplied RGBA, 0–1.
+static BOOL YMWPSampleImage(CGImageRef image, CGInterpolationQuality quality, CGFloat samples[3][4]) {
+    if (!image || !CGImageGetWidth(image) || !CGImageGetHeight(image)) return NO;
+    uint8_t pixels[3 * 3 * 4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels, 3, 3, 8, 3 * 4, space, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!context) return NO;
+    CGContextSetInterpolationQuality(context, quality);
+    CGContextDrawImage(context, CGRectMake(0, 0, 3, 3), image);
+    CGContextRelease(context);
+    for (int row = 0; row < 3; row++) {
+        const uint8_t *pixel = pixels + (row * 3 + 1) * 4;
+        CGFloat alpha = pixel[3] / 255.0;
+        samples[row][3] = alpha;
+        for (int channel = 0; channel < 3; channel++) samples[row][channel] = alpha > 0 ? MIN(1.0, pixel[channel] / 255.0 / alpha) : 0;
+    }
+    return YES;
+}
+
+static const void *kYMWPCardKey = &kYMWPCardKey;
+
+static BOOL YMWPIsFullWidth(CALayer *layer) {
+    CGSize size = layer.bounds.size;
+    if (size.height < 30) return NO;
+    CGFloat screenWidth = UIScreen.mainScreen.bounds.size.width;
+    return screenWidth > 0 && size.width >= screenWidth - 2;
+}
+
+// The raised card a feed video sits on (dark): Elements draws it as a small
+// picture of a rounded rectangle in a dark gray (#212121), stretched across
+// the screen. Its bottom corners are round, unlike sheets rising from the
+// bottom of the screen.
+static BOOL YMWPIsCardPicture(CGImageRef image) {
+    size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+    if (width < 3 || height < 3 || width > 150 || height > 150) return NO;
+    size_t rowBytes = width * 4;
+    uint8_t *pixels = calloc(height, rowBytes);
+    if (!pixels) return NO;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(pixels, width, height, 8, rowBytes, space, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    BOOL card = NO;
+    if (context) {
+        CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+        CGContextRelease(context);
+        // (Rows run top down.)
+        const uint8_t *center = pixels + (height / 2) * rowBytes + (width / 2) * 4;
+        const uint8_t *corner = pixels + (height - 1) * rowBytes;
+        uint8_t high = MAX(center[0], MAX(center[1], center[2])), low = MIN(center[0], MIN(center[1], center[2]));
+        card = center[3] >= 250 && high - low <= 6 && high >= 9 && high <= 48 && corner[3] < 128;
+    }
+    free(pixels);
+    return card;
+}
+
+// The strip at the bottom of such a card, tinted with the video's colors:
+// dark, opaque and wide.
+static BOOL YMWPIsCardStrip(CALayer *layer, CGImageRef image) {
+    CGSize size = layer.bounds.size;
+    size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+    if (size.height <= 0 || !height || size.width / size.height < 3 || (CGFloat)width / height < 3) return NO;
+    CGFloat samples[3][4];
+    if (!YMWPSampleImage(image, kCGInterpolationNone, samples)) return NO;
+    for (int i = 0; i < 3; i++) {
+        if (samples[i][3] < 0.95 || MAX(samples[i][0], MAX(samples[i][1], samples[i][2])) > 64 / 255.0) return NO;
+    }
+    return YES;
+}
+
+static BOOL YMWPIsImage(id contents) {
+    return contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID();
+}
+
+static BOOL YMWPInCard(CALayer *layer) {
+    CALayer *ancestor = layer.superlayer;
+    for (int i = 0; i < 3 && ancestor; i++, ancestor = ancestor.superlayer) {
+        if (objc_getAssociatedObject(ancestor, kYMWPCardKey)) return YES;
+    }
+    return NO;
+}
+
+// Strips shown before their card was found.
+static void YMWPClearCardStrips(CALayer *layer, int depth) {
+    for (CALayer *sublayer in [layer.sublayers copy]) {
+        id contents = sublayer.contents;
+        if (YMWPIsImage(contents) && YMWPIsFullWidth(sublayer) && YMWPIsCardStrip(sublayer, (__bridge CGImageRef)contents)) {
+            sublayer.contents = nil;
+        }
+        if (depth > 1) YMWPClearCardStrips(sublayer, depth - 1);
+    }
+}
+
+// What Elements is about to show in `layer`: nothing instead for a feed
+// card's backdrop, so the wallpaper shows under the video's title.
+static id YMWPFilterCardContents(CALayer *layer, id contents) {
+    if (!sWPActive || !YMWPIsImage(contents) || !YMWPIsFullWidth(layer)) return contents;
+    CGImageRef image = (__bridge CGImageRef)contents;
+    if (YMWPIsCardPicture(image)) {
+        objc_setAssociatedObject(layer, kYMWPCardKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        YMWPClearCardStrips(layer, 3);
+        return nil;
+    }
+    if (YMWPInCard(layer) && YMWPIsCardStrip(layer, image)) return nil;
+    return contents;
+}
+
 #pragma mark - Page fades
 
 static volatile NSUInteger sWPFadesSkipped;
@@ -1003,6 +1119,33 @@ static void * volatile sWPBaseToken;
 %end
 %end
 
+// Feed cards' backdrops (see YMWPFilterCardContents): Elements views show
+// what they draw through these layers.
+%group WallpaperCards
+%hook _ASDisplayLayer
+- (void)setContents:(id)contents {
+    %orig(YMWPFilterCardContents(self, contents));
+}
+%end
+%end
+
+// The light shining down the You page (drawn with Metal over the page).
+%group WallpaperDirectionalLight
+%hook YTDirectionalLightMetalView
+- (void)didMoveToWindow {
+    %orig;
+    if (!sWPActive || !self.window) return;
+    self.hidden = YES;
+    static SEL pausedSelector;
+    if (!pausedSelector) pausedSelector = NSSelectorFromString(@"setPaused:");
+    if ([self respondsToSelector:pausedSelector]) ((void (*)(id, SEL, BOOL))objc_msgSend)(self, pausedSelector, YES);
+}
+- (void)setHidden:(BOOL)hidden {
+    %orig(hidden || sWPActive);
+}
+%end
+%end
+
 // A channel's tabs (Home, Videos, Live, Playlists…), pinned when the page scrolls.
 %group WallpaperTabTitles
 %hook YTTabTitlesView
@@ -1188,26 +1331,16 @@ static NSString *YMWPControllerName(UIView *view) {
 // A layer's drawn picture, roughly: its size and samples down its middle
 // (top, center, bottom), unpremultiplied.
 static NSString *YMWPContentsText(id contents) {
-    if (CFGetTypeID((__bridge CFTypeRef)contents) != CGImageGetTypeID()) return @"drawn";
+    if (!YMWPIsImage(contents)) return @"drawn";
     CGImageRef image = (__bridge CGImageRef)contents;
-    uint8_t pixels[3 * 3 * 4] = {0};
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate(pixels, 3, 3, 8, 3 * 4, space, kCGImageAlphaPremultipliedLast);
-    CGColorSpaceRelease(space);
-    if (!context) return @"drawn";
-    CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
-    CGContextDrawImage(context, CGRectMake(0, 0, 3, 3), image);
-    CGContextRelease(context);
-    NSMutableArray<NSString *> *samples = [NSMutableArray arrayWithCapacity:3];
+    CGFloat samples[3][4];
+    if (!YMWPSampleImage(image, kCGInterpolationMedium, samples)) return @"drawn";
+    NSMutableArray<NSString *> *texts = [NSMutableArray arrayWithCapacity:3];
     for (int row = 0; row < 3; row++) {
-        const uint8_t *pixel = pixels + (row * 3 + 1) * 4;
-        CGFloat alpha = pixel[3] / 255.0;
-        int r = alpha > 0 ? MIN(255, (int)lround(pixel[0] / alpha)) : 0;
-        int g = alpha > 0 ? MIN(255, (int)lround(pixel[1] / alpha)) : 0;
-        int b = alpha > 0 ? MIN(255, (int)lround(pixel[2] / alpha)) : 0;
-        [samples addObject:[NSString stringWithFormat:@"#%02X%02X%02X/%.2f", r, g, b, alpha]];
+        [texts addObject:[NSString stringWithFormat:@"#%02X%02X%02X/%.2f", (int)lround(samples[row][0] * 255),
+            (int)lround(samples[row][1] * 255), (int)lround(samples[row][2] * 255), samples[row][3]]];
     }
-    return [NSString stringWithFormat:@"drawn %zux%zu(%@)", CGImageGetWidth(image), CGImageGetHeight(image), [samples componentsJoinedByString:@" "]];
+    return [NSString stringWithFormat:@"drawn %zux%zu(%@)", CGImageGetWidth(image), CGImageGetHeight(image), [texts componentsJoinedByString:@" "]];
 }
 
 // Big surfaces left in the window: what still covers the wallpaper or tints
@@ -1396,5 +1529,7 @@ void YMWallpaperOpacityChanged(void) {
     if (objc_getClass("YTMySubsFilterHeaderView")) %init(WallpaperMySubsFilterHeader);
     if (objc_getClass("ELMCSSLinearGradient") && objc_getClass("ELMCSSRadialGradient")) %init(WallpaperCSSFades);
     if (objc_getClass("ELMLinearGradientImageProcessor")) %init(WallpaperGradientImages);
+    if (objc_getClass("_ASDisplayLayer")) %init(WallpaperCards);
+    if (objc_getClass("YTDirectionalLightMetalView")) %init(WallpaperDirectionalLight);
     YMWPReloadImage();
 }
