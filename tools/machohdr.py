@@ -9,6 +9,7 @@
              injected dylibs into TweakLoader.dylib when they overflow into the
              code, and repacks the IPA
 """
+import glob
 import os
 import shutil
 import struct
@@ -140,6 +141,27 @@ def write_tweaks_header(list_path, header_path):
         out.write('  0 };\n')
 
 
+def build_loader(csrc, out):
+    """Compiles TweakLoader.dylib: Xcode's clang on macOS, Theos' toolchain and SDK elsewhere."""
+    common = ['-dynamiclib', '-O2', '-install_name', '@rpath/TweakLoader.dylib',
+              '-I' + WORK, '-o', out, csrc]
+    if shutil.which('xcrun'):
+        subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64',
+                        '-miphoneos-version-min=14.0'] + common, check=True)
+        return
+    theos = os.environ.get('THEOS', '')
+    bindir = os.path.join(theos, 'toolchain', 'linux', 'iphone', 'bin')
+    clang = os.path.join(bindir, 'clang')
+    sdks = sorted(glob.glob(os.path.join(theos, 'sdks', 'iPhoneOS*.sdk')))
+    if not theos or not os.path.exists(clang) or not sdks:
+        sys.exit("::error::No xcrun, and no Theos toolchain/SDK under $THEOS to build TweakLoader.dylib")
+    subprocess.run([clang, '-target', 'arm64-apple-ios14.0', '-isysroot', sdks[-1]] + common, check=True)
+    # Xcode's linker signs ad hoc on its own; ld64 here doesn't.
+    ldid = shutil.which('ldid') or os.path.join(bindir, 'ldid')
+    if os.path.exists(ldid):
+        subprocess.run([ldid, '-S', out], check=True)
+
+
 def check(orig_path, stage_ipa, out_ipa):
     os.makedirs(WORK, exist_ok=True)
     shutil.rmtree('staged', ignore_errors=True)
@@ -159,10 +181,7 @@ def check(orig_path, stage_ipa, out_ipa):
         write_tweaks_header(removed_txt, os.path.join(WORK, 'tweaks.h'))
         csrc = os.path.join(WORK, 'TweakLoader.c')
         open(csrc, 'w').write(TWEAKLOADER_C)
-        subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-dynamiclib', '-O2',
-                        '-miphoneos-version-min=14.0', '-install_name', '@rpath/TweakLoader.dylib',
-                        '-I' + WORK, '-o', os.path.join(app, 'Frameworks', 'TweakLoader.dylib'), csrc],
-                       check=True)
+        build_loader(csrc, os.path.join(app, 'Frameworks', 'TweakLoader.dylib'))
         if report(exe) < 0:
             sys.exit(1)
     subprocess.run(['zip', '-qry', os.path.abspath(out_ipa), '.'], cwd='staged', check=True)
