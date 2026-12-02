@@ -1330,6 +1330,14 @@ static BOOL YMWatchTransitionIsFromShorts(YTWatchController *watchController) {
 // flow (isSpeedmasterActivated etc.) runs untouched via %orig; only the speed and
 // the dialog (toast) are ours. Player VC = parentResponder.parentViewController.
 static BOOL sYMHoldSpeedActive = NO;
+// The video a long press (in "switch" mode) turned the speed on for: it goes
+// back off when another one starts.
+static NSString *sYMToggledSpeedVideoID;
+
+static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
+    NSString *videoID = [player respondsToSelector:@selector(contentVideoID)] ? [player contentVideoID] : nil;
+    return videoID.length ? videoID : [player currentVideoID];
+}
 
 %hook YTSpeedmasterController
 - (void)speedmasterDidLongPressWithRecognizer:(UILongPressGestureRecognizer *)recognizer {
@@ -1903,6 +1911,7 @@ static BOOL sYMHoldSpeedActive = NO;
             newRate = speed;
         }
         [defaults setBool:!latched forKey:GlobalSpeedLocked];
+        sYMToggledSpeedVideoID = latched ? nil : YMToggleSpeedVideoID(self);
         [self setPlaybackRate:newRate];
 
         [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(YouModHideSpeedToast) object:nil];
@@ -1928,9 +1937,24 @@ static BOOL sYMHoldSpeedActive = NO;
 - (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
     %orig;
     if (INTFORVAL(AutoDRCAudioIndex) != 0) [self YouModAutoDRCAudio];
-    // A toggled-on hold speed carries over to the next video.
     BOOL toggledOn = IS_ENABLED(HoldToSpeedEnabled) && IS_ENABLED(HoldToSpeedToggle) && IS_ENABLED(GlobalSpeedLocked);
-    if (INTFORVAL(AutoSpeedIndex) != 0 || toggledOn) [self YouModSetAutoSpeed];
+    if (toggledOn) {
+        NSString *videoID = YMToggleSpeedVideoID(self);
+        // (An ad, or the same video again, keeps it on.)
+        if (self.isPlayingAd || (videoID.length && [videoID isEqualToString:sYMToggledSpeedVideoID])) {
+            [self YouModSetAutoSpeed];
+            return;
+        }
+        // A toggled-on hold speed ends with its video: back to the speed from
+        // before the long press. (Turned on in an earlier launch: no video to
+        // match, so it ends here too.)
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        [defaults setBool:NO forKey:GlobalSpeedLocked];
+        sYMToggledSpeedVideoID = nil;
+        CGFloat savedNormal = [defaults floatForKey:GlobalSavedNormalRate];
+        [self setPlaybackRate:(savedNormal >= 0.25 ? savedNormal : 1.0)];
+    }
+    if (INTFORVAL(AutoSpeedIndex) != 0) [self YouModSetAutoSpeed];
 }
 %end
 

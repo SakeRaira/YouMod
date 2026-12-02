@@ -326,7 +326,7 @@
 "HOLD_TO_SPEED" = "長押し時の再生速度";
 "HOLD_TO_SPEED_DESC" = "長押しで速く再生するときの速度を変更します。";
 "HOLD_TO_SPEED_TOGGLE" = "長押しで切り替え";
-"HOLD_TO_SPEED_TOGGLE_DESC" = "長押しすると、指を離してもこの速度のまま再生します。もう一度長押しすると元の速度に戻ります。次の動画にも引き継がれます。";
+"HOLD_TO_SPEED_TOGGLE_DESC" = "長押しすると、指を離してもこの速度のまま再生します。もう一度長押しするか、別の動画に切り替えると元の速度に戻ります。";
 "HIDE_AUTOPLAY" = "自動再生スイッチを非表示";
 "HIDE_AUTOPLAY_DESC" = "動画のオーバーレイにある自動再生スイッチを非表示にします。";
 "HIDE_CAPTIONS_BUTTON" = "字幕ボタンを非表示";

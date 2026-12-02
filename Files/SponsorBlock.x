@@ -12,10 +12,22 @@ static const CGFloat SBSegmentEndGuardSeconds = 0.5;
 // The skip banner is delayed so the seek completes first; otherwise the next time-change callback dismisses it.
 static const NSTimeInterval SBSkipNotificationDelaySeconds = 0.3;
 
+static void sbScheduleOverlayRefresh(void);
+
 @implementation SBPassthroughView
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     return (hit == self) ? nil : hit;
+}
+// The overlay window is shown only while it holds something (see
+// sbRefreshOverlayVisibility).
+- (void)didAddSubview:(UIView *)subview {
+    [super didAddSubview:subview];
+    sbScheduleOverlayRefresh();
+}
+- (void)willRemoveSubview:(UIView *)subview {
+    [super willRemoveSubview:subview];
+    sbScheduleOverlayRefresh();
 }
 @end
 
@@ -33,6 +45,47 @@ static const NSTimeInterval SBSkipNotificationDelaySeconds = 0.3;
 @end
 
 static SBPassthroughWindow *sbOverlayWindow = nil;
+
+// The share sheet, the document picker and other remote view controllers run
+// in another process, and the system hands them a touch only when no window
+// of ours is above them there: it picks the window before our hitTest: gets a
+// chance to let the touch through. The overlay window covers the whole
+// screen, so a visible one leaves every button in them dead. It's hidden
+// while one of them is on screen, and whenever it has nothing to show.
+static NSHashTable<UIView *> *sbRemoteViews;
+static BOOL sbOverlayRefreshScheduled;
+
+static BOOL sbRemoteViewOnScreen(void) {
+    for (UIView *view in sbRemoteViews) {
+        if (view.window && !view.window.hidden) return YES;
+    }
+    return NO;
+}
+
+static void sbRefreshOverlayVisibility(void) {
+    if (!sbOverlayWindow) return;
+    UIView *rootView = sbOverlayWindow.rootViewController.view;
+    BOOL show = rootView.subviews.count > 0 && !sbRemoteViewOnScreen();
+    if (sbOverlayWindow.hidden != !show) sbOverlayWindow.hidden = !show;
+}
+
+// (Deferred: a subview is still there while it's being removed.)
+static void sbScheduleOverlayRefresh(void) {
+    if (sbOverlayRefreshScheduled) return;
+    sbOverlayRefreshScheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sbOverlayRefreshScheduled = NO;
+        sbRefreshOverlayVisibility();
+    });
+}
+
+static void sbNoteRemoteView(UIView *view) {
+    if (!view) return;
+    if (!sbRemoteViews) sbRemoteViews = [NSHashTable weakObjectsHashTable];
+    if (view.window) [sbRemoteViews addObject:view];
+    else [sbRemoteViews removeObject:view];
+    sbScheduleOverlayRefresh();
+}
 
 void sbUpdateOverlayInsetForPivotBar() {
     if (!sbOverlayWindow) return;
@@ -127,7 +180,7 @@ static id sbOrientationObserver = nil;
 + (void)restoreOverlayAfterSnapshot {
     if (!sbOverlayWindow) return;
     UIView *rootView = sbOverlayWindow.rootViewController.view;
-    if (!rootView || rootView.subviews.count == 0) {
+    if (!rootView || rootView.subviews.count == 0 || sbRemoteViewOnScreen()) {
         sbOverlayWindow.hidden = YES;
         return;
     }
@@ -226,7 +279,7 @@ UIView *sbGetNotificationParent(void) {
         sbOverlayWindow.frame = activeScene.coordinateSpace.bounds;
         sbOverlayWindow.windowLevel = UIWindowLevelAlert - 1;
         sbOverlayWindow.backgroundColor = [UIColor clearColor];
-        sbOverlayWindow.hidden = NO;
+        sbOverlayWindow.hidden = sbRemoteViewOnScreen();
 
         UIViewController *rootVC = [[UIViewController alloc] init];
         rootVC.view = [[SBPassthroughView alloc] initWithFrame:sbOverlayWindow.bounds];
@@ -237,12 +290,14 @@ UIView *sbGetNotificationParent(void) {
         [YMSBHelpers registerOverlayLifecycleObservers:activeScene];
         sbUpdateOverlayInsetForPivotBar();
     } else {
-        if (sbOverlayWindow.hidden) {
+        if (sbOverlayWindow.hidden && !sbRemoteViewOnScreen()) {
             sbOverlayWindow.alpha = 1.0;
             sbOverlayWindow.hidden = NO;
         }
         sbUpdateOverlayInsetForPivotBar();
     }
+    // Hidden again if the caller ends up adding nothing.
+    sbScheduleOverlayRefresh();
     return sbOverlayWindow.rootViewController.view;
 }
 
@@ -676,6 +731,41 @@ UIColor *SBColorFromHex(NSString *hexString) {
             break;
         }
     }
+}
+%end
+
+// Remote view controllers coming and going (see sbRemoteViews): the view
+// hosting another process's content, and the two that YouTube and YouMod
+// present, in case they're hosted some other way.
+@interface _UIRemoteView : UIView
+@end
+
+%hook _UIRemoteView
+- (void)didMoveToWindow {
+    %orig;
+    sbNoteRemoteView(self);
+}
+%end
+
+%hook UIActivityViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    sbNoteRemoteView(self.viewIfLoaded);
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    sbNoteRemoteView(self.viewIfLoaded);
+}
+%end
+
+%hook UIDocumentPickerViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    sbNoteRemoteView(self.viewIfLoaded);
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    sbNoteRemoteView(self.viewIfLoaded);
 }
 %end
 
