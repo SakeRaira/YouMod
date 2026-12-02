@@ -314,6 +314,8 @@
 #define HideHomeTabs @"YouModHideHomeTabs"
 #define HideFeedActions @"YouModHideFeedActions"
 #define RelatedMinViewsIndex @"YouModRelatedMinViewsIndex"
+#define Wallpaper @"YouModWallpaper"
+#define WallpaperOpacity @"YouModWallpaperOpacity"
 // Player
 #define WifiQualityIndex @"YouModWifiQualityIndex"
 #define CellQualityIndex @"YouModCellQualityIndex"
@@ -774,6 +776,11 @@ extern void YouModShowPill(NSString *message, BOOL success);
 extern void YMFeedLayoutCopy(void);
 // Copies what the related-video filter read and decided (RelatedFilter.x).
 extern void YMRelatedFilterCopyLog(void);
+extern BOOL YMWallpaperEnabledAtLaunch(void);
+extern BOOL YMWallpaperFileExists(void);
+extern void YMWallpaperPresentPicker(UIViewController *presenter);
+extern void YMWallpaperDelete(UIViewController *presenter);
+extern void YMWallpaperCopyDiagnostics(void);
 extern void YMToastPresent(UIView *parent, UIView *toast, BOOL persistent, NSArray<NSLayoutConstraint *> *constraints);
 extern void YMToastRelayout(UIView *parent);
 extern void YouModCheckForUpdateManually(void);

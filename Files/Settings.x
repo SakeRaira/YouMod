@@ -255,6 +255,20 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
     NSArray<YMSettingsItem *> *appearanceItems = @[
             YMToggle(YMLOC(@"OLED_THEME"), YMLOC(@"OLED_THEME_DESC"), OLEDTheme),
             YMToggle(YMLOC(@"OLED_KEYBOARD"), YMLOC(@"OLED_KEYBOARD_DESC"), OLEDKeyboard),
+            YMHeader(YMLOC(@"WALLPAPER_HEADER")),
+            YMToggle(YMLOC(@"WALLPAPER"), YMLOC(@"WALLPAPER_DESC"), Wallpaper),
+            [YMAction(YMLOC(@"WALLPAPER_PICK"), YMLOC(@"WALLPAPER_PICK_DESC"), ^(UIViewController *vc) {
+                YMWallpaperPresentPicker(vc);
+            }) visibleWhenBoolKey:Wallpaper],
+            [[YMAction(YMLOC(@"WALLPAPER_DELETE"), YMLOC(@"WALLPAPER_DELETE_DESC"), ^(UIViewController *vc) {
+                YMWallpaperDelete(vc);
+            }) visibleWhenBoolKey:Wallpaper] visibleWhen:^BOOL(__unused NSUserDefaults *defaults) {
+                return YMWallpaperFileExists();
+            }],
+            [YMSlider(YMLOC(@"WALLPAPER_OPACITY"), nil, WallpaperOpacity, 5, 100, 5, 50) visibleWhenBoolKey:Wallpaper],
+            [YMAction(YMLOC(@"COPY_WALLPAPER_DIAGNOSTICS"), YMLOC(@"COPY_WALLPAPER_DIAGNOSTICS_DESC"), ^(__unused UIViewController *vc) {
+                YMWallpaperCopyDiagnostics();
+            }) visibleWhenBoolKey:Wallpaper],
     ];
     YMRegisterSettingsGroup(YMLOC(@"APPEARANCE"), appearanceItems);
 

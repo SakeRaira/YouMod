@@ -239,6 +239,24 @@
 "COPY_RELATED_FILTER_LOG_DESC" = "Copies what was read from the last related videos and why each was kept or hidden, for a bug report. Includes those videos' titles.";
 "RELATED_FILTER_LOG_COPIED" = "Copied the related-video decisions";
 "RELATED_FILTER_LOG_EMPTY" = "No related videos checked yet. Open a video first.";
+"WALLPAPER_HEADER" = "Background image";
+"WALLPAPER" = "Background image";
+"WALLPAPER_DESC" = "Shows a picture of your choice behind YouTube's pages. Restart YouTube after turning this on or off.";
+"WALLPAPER_PICK" = "Choose image";
+"WALLPAPER_PICK_DESC" = "Choose a picture from Photos.";
+"WALLPAPER_DELETE" = "Delete image";
+"WALLPAPER_DELETE_DESC" = "Remove the saved picture from this device.";
+"WALLPAPER_DELETE_CONFIRM" = "Delete background image?";
+"WALLPAPER_OPACITY" = "Image opacity";
+"COPY_WALLPAPER_DIAGNOSTICS" = "Copy background diagnostics";
+"COPY_WALLPAPER_DIAGNOSTICS_DESC" = "Copies a list of what still covers the picture on the current screen, for reporting problems.";
+"WALLPAPER_DIAGNOSTICS_COPIED" = "Background diagnostics copied";
+"WALLPAPER_SAVED" = "Background image saved";
+"WALLPAPER_RESTART" = "Image saved. Restart YouTube to show it.";
+"WALLPAPER_INVALID" = "Choose an image.";
+"WALLPAPER_IMPORT_FAILED" = "Could not read that image.";
+"WALLPAPER_DELETED" = "Background image deleted";
+"WALLPAPER_DELETE_FAILED" = "Could not delete the background image.";
 "HIDE_SHORTS_HISTORY" = "Hide Shorts in History";
 "HIDE_SHORTS_HISTORY_DESC" = "Also removes the Shorts shelf from the History tab. Requires \"Hide Shorts shelf\".";
 

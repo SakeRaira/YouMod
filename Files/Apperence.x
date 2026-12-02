@@ -10,18 +10,28 @@
 %end
 
 %hook YTCommonColorPalette
-- (UIColor *)baseBackground { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
-- (UIColor *)brandBackgroundSolid { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
-- (UIColor *)brandBackgroundPrimary { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
 - (UIColor *)brandBackgroundSecondary { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
 - (UIColor *)raisedBackground { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
 - (UIColor *)staticBrandBlack { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
+%end
+%end
+
+// The page colors: left to the wallpaper (Wallpaper.x) when it's on, which
+// clears them and puts black under the picture instead.
+%group OLEDPagePalette
+%hook YTCommonColorPalette
+- (UIColor *)baseBackground { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
+- (UIColor *)brandBackgroundSolid { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
+- (UIColor *)brandBackgroundPrimary { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
 - (UIColor *)generalBackgroundA { return self.pageStyle == 1 ? [UIColor blackColor] : %orig; }
 %end
 
 %hook YTInnerTubeCollectionViewController
 - (UIColor *)backgroundColor:(NSInteger)pageStyle { return pageStyle == 1 ? [UIColor blackColor] : %orig; }
 %end
+%end
+
+%group OLEDThemeViews
 
 void YouModApplyOLEDToDisplayView(_ASDisplayView *view, NSString *iden) {
     if (!IS_ENABLED(OLEDTheme)) return;
@@ -276,6 +286,8 @@ void YouModApplyOLEDCollectionView(ASCollectionView *view, NSString *iden) {
 %ctor {
     if (IS_ENABLED(OLEDTheme)) {
         %init(OLEDTheme);
+        %init(OLEDThemeViews);
+        if (!YMWallpaperEnabledAtLaunch()) %init(OLEDPagePalette);
     }
     if (IS_ENABLED(OLEDKeyboard)) {
         %init(OLEDKeyboard);

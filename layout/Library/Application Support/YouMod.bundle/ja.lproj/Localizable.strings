@@ -239,6 +239,24 @@
 "COPY_RELATED_FILTER_LOG_DESC" = "直近の関連動画について、読み取った内容と、残した／隠した理由をコピーします。不具合報告に貼り付けてください。それらの動画のタイトルが含まれます。";
 "RELATED_FILTER_LOG_COPIED" = "関連動画の判定結果をコピーしました";
 "RELATED_FILTER_LOG_EMPTY" = "まだ関連動画を判定していません。先に動画を開いてください。";
+"WALLPAPER_HEADER" = "背景画像";
+"WALLPAPER" = "背景画像";
+"WALLPAPER_DESC" = "YouTube の各画面の背景に好きな画像を表示します。オン・オフの切り替え後は YouTube を再起動してください。";
+"WALLPAPER_PICK" = "画像を選択";
+"WALLPAPER_PICK_DESC" = "写真から画像を選びます。";
+"WALLPAPER_DELETE" = "画像を削除";
+"WALLPAPER_DELETE_DESC" = "保存した画像をこの端末から削除します。";
+"WALLPAPER_DELETE_CONFIRM" = "背景画像を削除しますか？";
+"WALLPAPER_OPACITY" = "画像の不透明度";
+"COPY_WALLPAPER_DIAGNOSTICS" = "背景の診断情報をコピー";
+"COPY_WALLPAPER_DIAGNOSTICS_DESC" = "今の画面で画像を隠しているものの一覧をコピーします。不具合の報告用です。";
+"WALLPAPER_DIAGNOSTICS_COPIED" = "背景の診断情報をコピーしました";
+"WALLPAPER_SAVED" = "背景画像を保存しました";
+"WALLPAPER_RESTART" = "画像を保存しました。表示するには YouTube を再起動してください。";
+"WALLPAPER_INVALID" = "画像を選んでください。";
+"WALLPAPER_IMPORT_FAILED" = "画像を読み込めませんでした。";
+"WALLPAPER_DELETED" = "背景画像を削除しました";
+"WALLPAPER_DELETE_FAILED" = "背景画像を削除できませんでした。";
 "HIDE_SHORTS_HISTORY" = "履歴のショートを非表示";
 "HIDE_SHORTS_HISTORY_DESC" = "履歴タブのショート欄も削除します。「ショート欄を非表示」をオンにする必要があります。";
 
