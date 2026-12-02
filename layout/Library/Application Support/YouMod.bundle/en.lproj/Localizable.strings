@@ -403,6 +403,15 @@
 "STOP_AUTOPLAY_VIDEO_DESC" = "Prevent the video in playing automatically when opening the video.";
 "DISABLE_AUTO_RESUME" = "Don't resume when returning";
 "DISABLE_AUTO_RESUME_DESC" = "When you come back to YouTube, it starts again the video that was playing when you left, even one you paused from the lock screen. This turns that off. Applies after restarting YouTube.";
+"LIVE_RESUME" = "Resume live streams where you left off";
+"LIVE_RESUME_DESC" = "When you come back to a live stream that can be rewound, play from where you were watching instead of the live edge.";
+"LIVE_RESUME_CONFIRM" = "Ask before resuming";
+"LIVE_RESUME_CONFIRM_DESC" = "Ask each time whether to go back to where you left off. When off, it goes back right away.";
+"LIVE_RESUME_PROMPT" = "Resume where you left off?";
+"LIVE_RESUME_PROMPT_DESC" = "That's %@ behind live.";
+"LIVE_RESUME_ACTION" = "Resume";
+"LIVE_RESUME_STAY" = "Watch live";
+"LIVE_RESUME_DONE" = "Resumed where you left off (%@ behind live)";
 "HIDE_CONTENT_WARNING" = "Skip content warning";
 "HIDE_CONTENT_WARNING_DESC" = "Automatically skip the sensitive content warning alert in some vidoes.";
 "AUTO_FULLSCREEN" = "Auto fullscreen";

@@ -15,4 +15,6 @@
 - (NSString *)channelId;
 - (NSString *)shortDescription;
 - (YTIThumbnailDetails *)thumbnail;
+- (BOOL)isLive;
+- (BOOL)isLiveDvrEnabled;
 @end

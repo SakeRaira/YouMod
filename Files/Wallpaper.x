@@ -865,12 +865,14 @@ static const void *kYMWPAnchorKey = &kYMWPAnchorKey;
 
 // Views around the anchor that are its size (a cell, a reorderable row, the
 // node holding a header's color) belong to the root too. Needs sizes, so it's
-// done again whenever the anchor is laid out.
+// done again whenever the anchor is laid out. (A playlist's reorderable row
+// is four deep: a dark gray over a light one, #F1F1F1, that shows once the
+// dark one is gone.)
 static void YMWPMarkWrappers(UIView *view, NSInteger kind) {
     CGSize size = view.bounds.size;
     if (size.width < 100) return;
     UIView *wrapper = view.superview;
-    for (int i = 0; i < 3 && wrapper && ![wrapper isKindOfClass:UIScrollView.class]; i++, wrapper = wrapper.superview) {
+    for (int i = 0; i < 6 && wrapper && ![wrapper isKindOfClass:UIScrollView.class]; i++, wrapper = wrapper.superview) {
         CGSize wrapperSize = wrapper.bounds.size;
         if (fabs(wrapperSize.width - size.width) > 2 || fabs(wrapperSize.height - size.height) > 2) break;
         YMWPMarkBackdropRoot(wrapper, kind);

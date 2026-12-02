@@ -375,6 +375,8 @@
 #define HideFullvidTitle @"YouModHideFullscreenVideoTitle"
 #define StopAutoplayVideo @"YouModStopAutoplayVideo"
 #define DisableAutoResume @"YouModDisableAutoResume"
+#define LiveResume @"YouModLiveResume"
+#define LiveResumeConfirm @"YouModLiveResumeConfirm"
 #define HideContentWarning @"YouModHideContentWarning"
 #define AutoFullScreen @"YouModAutoFullScreen"
 #define PortFull @"YouModPortraitFullscreen"

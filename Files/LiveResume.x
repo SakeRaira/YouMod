@@ -1,0 +1,205 @@
+#import "Headers.h"
+
+// A live stream that can be rewound (DVR) opens at the live edge every time.
+// This remembers where each one was being watched and, when it's opened
+// again, goes back there (or asks first).
+//
+// A spot is kept two ways: as the stream's media time (what seekToTime:
+// takes), and as the wall-clock time its frame was ingested at
+// (YTSingleVideoTime.ingestionWallTime). The second says how far the stream
+// has gone on since, should the media timeline not be the same from one
+// viewing to the next.
+
+static NSString *const kYMLRStoreKey = @"YouModLiveResumePositions";
+// DVR windows are at most 12 hours.
+static const NSTimeInterval kYMLRExpiry = 12 * 60 * 60;
+// Closer than this to where playback starts: nothing to go back for.
+static const CGFloat kYMLRMinBehind = 10.0;
+// Both ways of placing the spot agree within this: the media time is exact.
+static const CGFloat kYMLRAgreement = 600.0;
+static const NSUInteger kYMLRMaxEntries = 50;
+
+static NSMutableDictionary<NSString *, NSDictionary *> *sYMLRPositions;
+static CFTimeInterval sYMLRLastWrite;
+static BOOL sYMLRDirty;
+
+static NSMutableDictionary<NSString *, NSDictionary *> *YMLRPositions(void) {
+    if (sYMLRPositions) return sYMLRPositions;
+    sYMLRPositions = [NSMutableDictionary dictionary];
+    NSDictionary *stored = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kYMLRStoreKey];
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    [stored enumerateKeysAndObjectsUsingBlock:^(id key, id entry, __unused BOOL *stop) {
+        if (![key isKindOfClass:NSString.class] || ![entry isKindOfClass:NSDictionary.class]) return;
+        if (now - [entry[@"at"] doubleValue] > kYMLRExpiry) return;
+        sYMLRPositions[key] = entry;
+    }];
+    return sYMLRPositions;
+}
+
+// Written out every few seconds at most, and when the app goes away.
+static void YMLRWrite(BOOL now) {
+    if (!sYMLRDirty) return;
+    CFTimeInterval clock = CACurrentMediaTime();
+    if (!now && clock - sYMLRLastWrite < 10) return;
+    sYMLRLastWrite = clock;
+    sYMLRDirty = NO;
+    NSMutableDictionary *positions = YMLRPositions();
+    if (positions.count > kYMLRMaxEntries) {
+        NSArray *oldestFirst = [positions keysSortedByValueUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [a[@"at"] compare:b[@"at"]];
+        }];
+        [positions removeObjectsForKeys:[oldestFirst subarrayWithRange:NSMakeRange(0, positions.count - kYMLRMaxEntries)]];
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:[positions copy] forKey:kYMLRStoreKey];
+}
+
+static BOOL YMLRIsEpochSeconds(double value) {
+    return value > 1.0e9 && value < 1.0e10;
+}
+
+// Where to go back to, as a media time, or -1 for nowhere.
+static CGFloat YMLRTarget(NSDictionary *entry, CGFloat current, double wall) {
+    if (NSDate.date.timeIntervalSince1970 - [entry[@"at"] doubleValue] > kYMLRExpiry) return -1;
+    CGFloat saved = [entry[@"t"] doubleValue];
+    double savedWall = [entry[@"w"] doubleValue];
+    BOOL savedFits = saved >= 0 && current - saved >= kYMLRMinBehind && current - saved <= kYMLRExpiry + 600;
+    if (YMLRIsEpochSeconds(wall) && YMLRIsEpochSeconds(savedWall)) {
+        double gone = wall - savedWall;
+        // Back at about the same spot (or a different broadcast).
+        if (gone < kYMLRMinBehind || gone > kYMLRExpiry + 600) return -1;
+        CGFloat byWall = MAX(current - gone, 0);
+        return savedFits && fabs(saved - byWall) <= kYMLRAgreement ? saved : byWall;
+    }
+    return savedFits ? saved : -1;
+}
+
+static NSString *YMLRFormatDuration(CGFloat seconds) {
+    long total = lround(MAX(seconds, 0));
+    long hours = total / 3600, minutes = (total % 3600) / 60, rest = total % 60;
+    if (hours > 0) return [NSString stringWithFormat:@"%ld:%02ld:%02ld", hours, minutes, rest];
+    return [NSString stringWithFormat:@"%ld:%02ld", minutes, rest];
+}
+
+static NSString *YMLRVideoID(YTPlayerViewController *player) {
+    NSString *videoID = [player respondsToSelector:@selector(contentVideoID)] ? [player contentVideoID] : nil;
+    return videoID.length ? videoID : [player currentVideoID];
+}
+
+// A live stream that can be rewound, playing in the watch page itself.
+static BOOL YMLRIsRewindableLive(YTPlayerViewController *player, YTSingleVideo *single) {
+    if (![single respondsToSelector:@selector(isLivePlayback)] || ![single isLivePlayback]) return NO;
+    YTPlayerResponse *response = [player respondsToSelector:@selector(contentPlayerResponse)] ? [player contentPlayerResponse] : [player playerResponse];
+    YTIVideoDetails *details = response.playerData.videoDetails;
+    // (Can't tell: try. Seeking a stream that can't be rewound does nothing.)
+    if (![details respondsToSelector:@selector(isLiveDvrEnabled)]) return YES;
+    return [details isLiveDvrEnabled];
+}
+
+@interface YTPlayerViewController (YouModLiveResume)
+@property (nonatomic, strong) NSString *ymLiveResumePendingID;
+@property (nonatomic, assign) BOOL ymLiveResumeAsking;
+- (void)ymLiveResumeTick:(YTSingleVideoController *)video time:(YTSingleVideoTime *)time;
+- (void)ymLiveResumeGoTo:(CGFloat)target from:(CGFloat)current videoID:(NSString *)videoID;
+@end
+
+%hook YTPlayerViewController
+%property (nonatomic, strong) NSString *ymLiveResumePendingID;
+%property (nonatomic, assign) BOOL ymLiveResumeAsking;
+
+- (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
+    %orig;
+    if (!IS_ENABLED(LiveResume)) return;
+    // Checked on the video's first time update: whether it's live is known
+    // by then, and playback has started at the live edge. (An empty ID:
+    // whichever plays next.)
+    self.ymLiveResumePendingID = YMLRVideoID(self) ?: @"";
+    self.ymLiveResumeAsking = NO;
+}
+
+- (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
+    %orig;
+    [self ymLiveResumeTick:video time:time];
+}
+
+// Time-change hook for YouTube versions that use the renamed selector.
+- (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
+    %orig;
+    [self ymLiveResumeTick:video time:time];
+}
+
+%new
+- (void)ymLiveResumeTick:(YTSingleVideoController *)video time:(YTSingleVideoTime *)time {
+    if (!IS_ENABLED(LiveResume) || self.isPlayingAd || self.ymLiveResumeAsking) return;
+    // Feed previews, Shorts and casting are left alone (a preview doesn't
+    // use up the check: the watch page it opens into may still go back).
+    if (self.isInlinePlaybackActive || ([self respondsToSelector:@selector(isMDXActive)] && [self isMDXActive])) return;
+    if ([self.parentViewController isKindOfClass:%c(YTShortsPlayerViewController)]) return;
+    YTSingleVideo *single = [video respondsToSelector:@selector(singleVideo)] ? video.singleVideo : nil;
+    NSString *videoID = single.videoId.length ? single.videoId : YMLRVideoID(self);
+    if (!videoID.length) return;
+    NSString *pending = self.ymLiveResumePendingID;
+    BOOL checkNow = pending && (!pending.length || [pending isEqualToString:videoID]);
+    if (!YMLRIsRewindableLive(self, single)) {
+        if (checkNow) self.ymLiveResumePendingID = nil;
+        return;
+    }
+    CGFloat current = [self currentVideoMediaTime];
+    // (Not placed in the stream yet.)
+    if (current <= 0.5) return;
+    double wall = [time respondsToSelector:@selector(ingestionWallTime)] ? time.ingestionWallTime : 0;
+    if (checkNow) {
+        self.ymLiveResumePendingID = nil;
+        NSDictionary *entry = YMLRPositions()[videoID];
+        CGFloat target = entry ? YMLRTarget(entry, current, wall) : -1;
+        if (target >= 0) {
+            [self ymLiveResumeGoTo:target from:current videoID:videoID];
+            return;
+        }
+    }
+    YMLRPositions()[videoID] = @{@"t": @(current), @"w": @(wall), @"at": @(NSDate.date.timeIntervalSince1970)};
+    sYMLRDirty = YES;
+    YMLRWrite(NO);
+}
+
+%new
+- (void)ymLiveResumeGoTo:(CGFloat)target from:(CGFloat)current videoID:(NSString *)videoID {
+    NSString *behind = YMLRFormatDuration(current - target);
+    __weak YTPlayerViewController *weakSelf = self;
+    if (!IS_ENABLED(LiveResumeConfirm)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            YTPlayerViewController *player = weakSelf;
+            if (!player || ![YMLRVideoID(player) isEqualToString:videoID]) return;
+            [player seekToTime:target];
+            YouModShowPill([NSString stringWithFormat:LOC(@"LIVE_RESUME_DONE"), behind], YES);
+        });
+        return;
+    }
+    // Until it's answered, the spot isn't overwritten with the live edge.
+    self.ymLiveResumeAsking = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        YTAlertView *alert = [%c(YTAlertView) confirmationDialogWithAction:^{
+            YTPlayerViewController *player = weakSelf;
+            if (!player) return;
+            player.ymLiveResumeAsking = NO;
+            // (The stream went on while the dialog was up; the spot didn't move.)
+            if ([YMLRVideoID(player) isEqualToString:videoID]) [player seekToTime:target];
+        } actionTitle:LOC(@"LIVE_RESUME_ACTION") cancelAction:^{
+            weakSelf.ymLiveResumeAsking = NO;
+        } cancelTitle:LOC(@"LIVE_RESUME_STAY")];
+        alert.title = LOC(@"LIVE_RESUME_PROMPT");
+        alert.subtitle = [NSString stringWithFormat:LOC(@"LIVE_RESUME_PROMPT_DESC"), behind];
+        alert.shouldDismissOnBackgroundTap = NO;
+        [alert show];
+    });
+}
+%end
+
+%ctor {
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationWillTerminateNotification]) {
+        [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            YMLRWrite(YES);
+        }];
+    }
+    %init;
+}

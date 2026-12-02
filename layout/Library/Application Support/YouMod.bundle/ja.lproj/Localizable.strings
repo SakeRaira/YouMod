@@ -403,6 +403,15 @@
 "STOP_AUTOPLAY_VIDEO_DESC" = "動画を開いたときに、自動で再生が始まらないようにします。";
 "DISABLE_AUTO_RESUME" = "アプリに戻ったときに再開しない";
 "DISABLE_AUTO_RESUME_DESC" = "YouTubeに戻ったとき、離れる前に再生していた動画が自動で再開されないようにします（ロック画面などで一時停止していても再開されることがあります）。YouTubeの再起動後に反映されます。";
+"LIVE_RESUME" = "ライブを前回の位置から再開";
+"LIVE_RESUME_DESC" = "巻き戻して見られるライブに戻ったとき、最新の位置ではなく、前回見ていた位置から再生します。";
+"LIVE_RESUME_CONFIRM" = "再開する前に確認する";
+"LIVE_RESUME_CONFIRM_DESC" = "前回の位置に戻るかどうかを毎回確認します。オフにすると確認せずに戻ります。";
+"LIVE_RESUME_PROMPT" = "前回の位置から再開しますか？";
+"LIVE_RESUME_PROMPT_DESC" = "最新の位置より %@ 前です。";
+"LIVE_RESUME_ACTION" = "再開";
+"LIVE_RESUME_STAY" = "最新の位置で見る";
+"LIVE_RESUME_DONE" = "前回の位置から再開しました（最新より %@ 前）";
 "HIDE_CONTENT_WARNING" = "コンテンツの警告をスキップ";
 "HIDE_CONTENT_WARNING_DESC" = "一部の動画で表示される、センシティブなコンテンツの警告を自動でスキップします。";
 "AUTO_FULLSCREEN" = "自動で全画面";
