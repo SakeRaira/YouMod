@@ -212,6 +212,8 @@
 "FEED" = "Feed";
 "HIDE_SUBBAR" = "Hide subbar";
 "HIDE_SUBBAR_DESC" = "Hide subbar at the top of the feed.";
+"HIDE_HOME_TABS" = "Hide Home tabs";
+"HIDE_HOME_TABS_DESC" = "Removes the Home / Subscriptions / Music / Live tabs above the Home feed. Subscriptions stays in the bottom tab bar (Manage tabs can add it). Restart the app to apply.";
 "HIDE_HORI_SHELF" = "Remove horizontal feeds";
 "HIDE_HORI_SHELF_DESC" = "Removes all horizontal feeds (News, Continue Watching, Posts collection, etc.) from the feed, except Playables.";
 "HIDE_MUSIC_PLAYLISTS" = "Hide music playlist generator";
@@ -287,6 +289,12 @@
 "DEARROW_THUMBNAILS_DESC" = "Replace video thumbnails with DeArrow thumbnails or random-time screenshots.";
 "SHOW_CHANNEL_NAME" = "Channel names instead of handles";
 "SHOW_CHANNEL_NAME_DESC" = "Shows the channel name instead of the @handle under videos in feeds. Each channel's name is looked up once and cached.";
+"HIDE_FEED_ACTIONS" = "Hide buttons under feed videos";
+"HIDE_FEED_ACTIONS_DESC" = "Removes the like, comment and save buttons next to the channel name under videos in feeds, so the channel name gets the whole line.";
+"COPY_FEED_LAYOUT" = "Copy feed layout (troubleshooting)";
+"COPY_FEED_LAYOUT_DESC" = "If the buttons still show, scroll the feed, then tap here to copy how the last videos are built, for a bug report. Includes those videos' titles.";
+"FEED_LAYOUT_COPIED" = "Copied the feed layout";
+"FEED_LAYOUT_EMPTY" = "No feed videos seen yet. Scroll the feed first.";
 "HOLD_TO_SPEED" = "Hold to speed";
 "HOLD_TO_SPEED_DESC" = "Uses custom hold to speed playback rate.";
 "HIDE_AUTOPLAY" = "Hide autoplay switch";

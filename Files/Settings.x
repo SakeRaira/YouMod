@@ -275,6 +275,7 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
     NSArray<YMSettingsItem *> *feedItems = @[
             YMToggle(YMLOC(@"REMOVE_ADS"), YMLOC(@"REMOVE_ADS_DESC"), RemoveAds),
             YMToggle(YMLOC(@"HIDE_SUBBAR"), YMLOC(@"HIDE_SUBBAR_DESC"), HideSubbar),
+            YMToggle(YMLOC(@"HIDE_HOME_TABS"), YMLOC(@"HIDE_HOME_TABS_DESC"), HideHomeTabs),
             YMToggle(YMLOC(@"HIDE_HORI_SHELF"), YMLOC(@"HIDE_HORI_SHELF_DESC"), HideHoriShelf),
             YMToggle(YMLOC(@"HIDE_MUSIC_PLAYLISTS"), YMLOC(@"HIDE_MUSIC_PLAYLISTS_DESC"), HideGenMusicShelf),
             YMToggle(YMLOC(@"HIDE_SURVEYS"), YMLOC(@"HIDE_SURVEYS_DESC"), HideSurveys),
@@ -287,6 +288,10 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"HIDE_SPONSOR_BUTTON"), YMLOC(@"HIDE_SPONSOR_BUTTON_DESC"), HideSponsorButton),
             YMToggle(YMLOC(@"DEARROW_THUMBNAILS"), YMLOC(@"DEARROW_THUMBNAILS_DESC"), DeArrowEnabled),
             YMToggle(YMLOC(@"SHOW_CHANNEL_NAME"), YMLOC(@"SHOW_CHANNEL_NAME_DESC"), ShowChannelName),
+            YMToggle(YMLOC(@"HIDE_FEED_ACTIONS"), YMLOC(@"HIDE_FEED_ACTIONS_DESC"), HideFeedActions),
+            [YMAction(YMLOC(@"COPY_FEED_LAYOUT"), YMLOC(@"COPY_FEED_LAYOUT_DESC"), ^(__unused UIViewController *vc) {
+                YMFeedLayoutCopy();
+            }) visibleWhenKey:HideFeedActions equals:1],
     ];
     YMRegisterSettingsGroup(YMLOC(@"FEED"), feedItems);
 
