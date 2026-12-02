@@ -195,7 +195,12 @@ static NSString *YMDiagIvar(id object, const char *name) {
     const uint8_t *address = (const uint8_t *)(__bridge void *)object + ivar_getOffset(ivar);
     if (type[0] == '{' && (strstr(type, "CMTime=") || strstr(type, "=qiIq}"))) return YMDiagTime(*(const CMTime *)address);
     if (type[0] == 'd') return [NSString stringWithFormat:@"%.2f", *(const double *)address];
+    if (type[0] == 'f') return [NSString stringWithFormat:@"%.2f", *(const float *)address];
     if (type[0] == 'B' || type[0] == 'c') return [NSString stringWithFormat:@"%d", *(const char *)address];
+    if (type[0] == 'q' || type[0] == 'l') return [NSString stringWithFormat:@"%lld", *(const long long *)address];
+    if (type[0] == 'Q' || type[0] == 'L') return [NSString stringWithFormat:@"%llu", *(const unsigned long long *)address];
+    if (type[0] == 'i') return [NSString stringWithFormat:@"%d", *(const int *)address];
+    if (type[0] == 'I') return [NSString stringWithFormat:@"%u", *(const unsigned int *)address];
     return [NSString stringWithFormat:@"(%s)", type];
 }
 
@@ -214,7 +219,9 @@ static const char *YMDiagImageOf(Class cls) {
 
 // AVKit (or the picture-in-picture frameworks under it) rather than YouTube.
 // (Some of AVKit's classes are made at run time, outside any image: those go
-// by name.)
+// by name. Pass the class an object claims, not object_getClass: an observed
+// object's real class is a key-value observing one, made at run time and
+// named NSKVONotifying_….)
 static BOOL YMDiagIsSystemPiPClass(Class cls) {
     const char *image = YMDiagImageOf(cls);
     if (image && (strstr(image, "/AVKit.framework/") || strstr(image, "Pegasus") || strstr(image, "PictureInPicture"))) return YES;
@@ -238,18 +245,33 @@ static void YMDiagCapturePiP(id impl, AVPictureInPictureController *controller) 
         YMDiagCall(impl, @"AVPlayerView") ?: @"-", YMDiagCall(impl, @"HAMPlayerView") ?: @"-",
         playerLayer ? NSStringFromClass(playerLayer.class) : @"nil", source.sampleBufferDisplayLayer ? @"yes" : @"nil",
         controller.requiresLinearPlayback, controller.isPictureInPictureActive]];
+    // YouTube's controller: its plain values (times, flags, the ad badge) and
+    // what it holds.
+    NSMutableArray<NSString *> *state = [NSMutableArray array];
+    unsigned int ivarCount = 0;
+    Ivar *ownIvars = class_copyIvarList([impl class], &ivarCount);
+    for (unsigned int i = 0; i < ivarCount; i++) {
+        const char *type = ivar_getTypeEncoding(ownIvars[i]);
+        if (type && type[0] == '@') continue;
+        [state addObject:[NSString stringWithFormat:@"%s=%@", ivar_getName(ownIvars[i]), YMDiagIvar(impl, ivar_getName(ownIvars[i]))]];
+    }
+    free(ownIvars);
+    [lines addObject:[NSString stringWithFormat:@" YouTube state { %@ } objects { %@ }", [state componentsJoinedByString:@", "], YMDiagObjectIvars(impl)]];
     AVPlayer *player = playerLayer.player;
     AVPlayerItem *item = player.currentItem;
     if (item) {
-        [lines addObject:[NSString stringWithFormat:@" player %@ rate=%.2f control=%ld · item status=%ld duration=%@ now=%@ seekable=%@ loaded=%@ reverse=%d fastRev=%d fastFwd=%d stepBack=%d stepFwd=%d offsetFromLive=%@ keepOffset=%d",
+        [lines addObject:[NSString stringWithFormat:@" player %@ rate=%.2f control=%ld · item status=%ld duration=%@ now=%@ seekable=%@ loaded=%@ reverse=%d fastRev=%d fastFwd=%d stepBack=%d stepFwd=%d offsetFromLive=%@ recommendedOffset=%@ keepOffset=%d",
             NSStringFromClass(player.class), player.rate, (long)player.timeControlStatus, (long)item.status, YMDiagTime(item.duration),
             YMDiagTime(item.currentTime), YMDiagTimeRanges(item.seekableTimeRanges), YMDiagTimeRanges(item.loadedTimeRanges),
             item.canPlayReverse, item.canPlayFastReverse, item.canPlayFastForward, item.canStepBackward, item.canStepForward,
-            YMDiagTime(item.configuredTimeOffsetFromLive), item.automaticallyPreservesTimeOffsetFromLive]];
+            YMDiagTime(item.configuredTimeOffsetFromLive), YMDiagTime(item.recommendedTimeOffsetFromLive), item.automaticallyPreservesTimeOffsetFromLive]];
     }
 
-    // AVKit's objects: the controller, then what it holds, two levels down.
-    NSArray<NSString *> *words = @[@"skip", @"live", @"seekable", @"canseek", @"linear", @"timerange", @"playbackstate", @"contenttype", @"scrub", @"interval"];
+    // AVKit's objects: the controller, then what it holds, two levels down,
+    // with what they make of the stream's times (in seconds) where they say.
+    NSArray<NSString *> *words = @[@"skip", @"live", @"seek", @"linear", @"timerange", @"playbackstate", @"contenttype", @"scrub", @"interval", @"edge", @"latency", @"dvr",
+                                   @"preroll", @"badg", @"extended"];
+    NSArray<NSString *> *timeGetters = @[@"minTime", @"maxTime", @"currentTime", @"currentTimeWithinEndTimes", @"contentDuration", @"contentDurationWithinEndTimes", @"timeControlStatus"];
     NSMutableArray *queue = [NSMutableArray arrayWithObject:controller];
     NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
     NSMutableSet *seen = [NSMutableSet set];
@@ -259,6 +281,12 @@ static void YMDiagCapturePiP(id impl, AVPictureInPictureController *controller) 
         if ([seen containsObject:object_getClass(object)]) continue;
         [seen addObject:object_getClass(object)];
         [lines addObject:[NSString stringWithFormat:@" %@ { %@ }", NSStringFromClass([object class]), YMDiagObjectIvars(object)]];
+        NSMutableArray<NSString *> *times = [NSMutableArray array];
+        for (NSString *name in timeGetters) {
+            NSString *value = YMDiagCall(object, name);
+            if (value) [times addObject:[NSString stringWithFormat:@"%@=%@", name, value]];
+        }
+        if (times.count) [lines addObject:[NSString stringWithFormat:@"  times: %@", [times componentsJoinedByString:@", "]]];
         YMDiagMethods(object, nil, words, lines);
         if (depth >= 2) continue;
         for (Class cls = object_getClass(object); cls && cls != NSObject.class; cls = class_getSuperclass(cls)) {
@@ -268,7 +296,7 @@ static void YMDiagCapturePiP(id impl, AVPictureInPictureController *controller) 
                 const char *type = ivar_getTypeEncoding(ivars[i]);
                 if (!type || type[0] != '@') continue;
                 id value = object_getIvar(object, ivars[i]);
-                if (!value || !YMDiagIsSystemPiPClass(object_getClass(value)) || [queue indexOfObjectIdenticalTo:value] != NSNotFound) continue;
+                if (!value || !YMDiagIsSystemPiPClass([value class]) || [queue indexOfObjectIdenticalTo:value] != NSNotFound) continue;
                 [queue addObject:value];
                 [depths addObject:@(depth + 1)];
             }
@@ -325,6 +353,33 @@ static void YMDiagCapturePiP(id impl, AVPictureInPictureController *controller) 
 }
 - (void)pictureInPictureController:(AVPictureInPictureController *)controller skipByInterval:(CMTime)interval completionHandler:(id)handler {
     YMDiagLog(@"PiP skip by %@", YMDiagTime(interval));
+    %orig;
+}
+// The ad badge and the preroll (an ad before the video), during which AVKit
+// takes the skip buttons away.
+- (void)contentNeedsBadgingWithBadgeType:(NSInteger)type {
+    YMDiagLog(@"PiP badge type %ld", (long)type);
+    %orig;
+}
+- (void)contentNeedsBadgingWithBadgeType:(NSInteger)type requiredLinearPlaybackTime:(CMTime)time {
+    YMDiagLog(@"PiP badge type %ld, linear for %@", (long)type, YMDiagTime(time));
+    %orig;
+}
+- (id)pictureInPictureControllerPrerollAttributes:(AVPictureInPictureController *)controller {
+    id attributes = %orig;
+    if (!sYMDiagArmed) return attributes;
+    // (Maybe asked for often: every 5 seconds at most.)
+    static CFTimeInterval last;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - last >= 5) {
+        last = now;
+        NSString *text = attributes ? [attributes description] : @"nil";
+        YMDiagLog(@"PiP preroll attributes -> %@", text.length > 200 ? [text substringToIndex:200] : text);
+    }
+    return attributes;
+}
+- (void)pictureInPictureControllerSkipPreroll:(AVPictureInPictureController *)controller {
+    YMDiagLog(@"PiP skip preroll");
     %orig;
 }
 %end
@@ -549,6 +604,11 @@ static NSString *YMDiagReport(void) {
 }
 
 static void YMDiagCapture(void) {
+    // (iOS 27 tells the app about one screenshot twice.)
+    static CFTimeInterval last;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (last && now - last < 1.5) return;
+    last = now;
     static NSUInteger captured;
     captured++;
     [sYMDiagReports addObject:[NSString stringWithFormat:@"=== #%lu ===\n%@", (unsigned long)captured, YMDiagReport()]];
