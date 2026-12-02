@@ -608,9 +608,15 @@ static void YMWPClearPivotBar(UIView *bar) {
     }
 }
 
+// Elements parts whose backdrop is dropped whenever YouTube draws it (see
+// "Elements backdrops" below).
+enum { YMWPRootNone = 0, YMWPRootHeader = 1, YMWPRootRow = 2 };
+static void YMWPMarkBackdropRoot(UIView *view, NSInteger kind);
+
 // Elements (server-built) parts that paint the page color themselves: the
-// channel bar on Subscriptions, filter chip bars, feed video cards. Called
-// after the OLED theme's own coloring of the same views.
+// channel bar on Subscriptions, filter chip bars, feed video cards, page
+// headers (a playlist's color and blurred thumbnail). Called after the OLED
+// theme's own coloring of the same views.
 void YMWallpaperClearElementsView(UIView *view, NSString *identifier) {
     if (!sWPActive || !view || !identifier.length) return;
     static NSSet<NSString *> *identifiers;
@@ -619,6 +625,7 @@ void YMWallpaperClearElementsView(UIView *view, NSString *identifier) {
         identifiers = [NSSet setWithObjects:
             @"id.subs.subscriptions_channel_bar",
             @"id.elements.components.filter_chip_bar",
+            @"id.elements.components.page_header",
             @"eml.chip_bar_collection",
             @"eml.subscriptions_chip_bar",
             @"eml.cvr",
@@ -626,6 +633,23 @@ void YMWallpaperClearElementsView(UIView *view, NSString *identifier) {
     });
     if (![identifiers containsObject:identifier]) return;
     YMWPClearColor(view);
+    if ([identifier isEqualToString:@"id.elements.components.page_header"]) {
+        YMWPMarkBackdropRoot(view, YMWPRootHeader);
+        return;
+    }
+    if ([identifier isEqualToString:@"eml.vwc"]) {
+        // A list row: views its size, around it (a playlist's reorderable
+        // rows) and in it, paint a gray of their own.
+        YMWPMarkBackdropRoot(view, YMWPRootRow);
+        CGSize size = view.bounds.size;
+        UIView *wrapper = view.superview;
+        for (int i = 0; i < 3 && wrapper && size.width >= 100 && ![wrapper isKindOfClass:UIScrollView.class]; i++, wrapper = wrapper.superview) {
+            CGSize wrapperSize = wrapper.bounds.size;
+            if (fabs(wrapperSize.width - size.width) > 2 || fabs(wrapperSize.height - size.height) > 2) break;
+            YMWPMarkBackdropRoot(wrapper, YMWPRootRow);
+        }
+        return;
+    }
     if ([identifier hasSuffix:@"chip_bar_collection"] || [identifier hasSuffix:@"subscriptions_chip_bar"]) {
         // The Elements view holding the chips paints the page color behind them.
         UIView *holder = view.superview;
@@ -753,10 +777,53 @@ static void YMWPClearCardStrips(CALayer *layer, int depth) {
     }
 }
 
-// What Elements is about to show in `layer`: nothing instead for a feed
-// card's backdrop, so the wallpaper shows under the video's title.
-static id YMWPFilterCardContents(CALayer *layer, id contents) {
-    if (!sWPActive || !YMWPIsImage(contents) || !YMWPIsFullWidth(layer)) return contents;
+#pragma mark - Elements backdrops
+
+// Roots are Elements parts found by their identifier: a page header, whose
+// backdrop is what fills (most of) it, and a list row, whose background is
+// what's its size. Layers drawn later inside them are checked as they're
+// shown, so a backdrop that comes with a loaded picture goes too.
+static const void *kYMWPRootKey = &kYMWPRootKey;
+
+static NSInteger YMWPBackdropOf(CALayer *layer) {
+    CALayer *root = layer;
+    for (int i = 0; i < 8 && root; i++, root = root.superlayer) {
+        NSNumber *kind = objc_getAssociatedObject(root, kYMWPRootKey);
+        if (!kind) continue;
+        CGSize size = root.bounds.size;
+        if (size.width < 100 || size.height < 30) return YMWPRootNone;
+        CGRect frame = root == layer ? layer.bounds : [layer convertRect:layer.bounds toLayer:root];
+        if (kind.integerValue == YMWPRootHeader) {
+            return frame.size.width >= size.width * 0.9 && frame.size.height >= size.height * 0.8 ? YMWPRootHeader : YMWPRootNone;
+        }
+        return frame.size.width >= size.width - 2 && frame.size.height >= size.height - 2 ? YMWPRootRow : YMWPRootNone;
+    }
+    return YMWPRootNone;
+}
+
+static BOOL YMWPIsOpaqueGray(CGColorRef color) {
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![[UIColor colorWithCGColor:color] getRed:&r green:&g blue:&b alpha:&a] || a < 0.95) return NO;
+    return MAX(r, MAX(g, b)) - MIN(r, MIN(g, b)) <= 0.03;
+}
+
+// The background color YouTube gives `layer`: none for a header's backdrop
+// (a playlist's color, from its thumbnail) or a row's own gray.
+static CGColorRef YMWPFilterBackground(CALayer *layer, CGColorRef color) {
+    if (!sWPActive || !color || CGColorGetAlpha(color) <= 0.01 || layer.bounds.size.width < 100) return color;
+    NSInteger kind = YMWPBackdropOf(layer);
+    if (kind == YMWPRootHeader || (kind == YMWPRootRow && YMWPIsOpaqueGray(color))) return NULL;
+    return color;
+}
+
+// What Elements is about to show in `layer`: nothing instead for a header's
+// backdrop (the blurred thumbnail spread under a playlist's header and the
+// shade over it: pictures of their own, with nothing inside) or a feed card's
+// (so the wallpaper shows under the video's title).
+static id YMWPFilterContents(CALayer *layer, id contents) {
+    if (!sWPActive || !YMWPIsImage(contents) || layer.bounds.size.width < 100) return contents;
+    if (!layer.sublayers.count && ![layer.delegate isKindOfClass:UIView.class] && YMWPBackdropOf(layer) == YMWPRootHeader) return nil;
+    if (!YMWPIsFullWidth(layer)) return contents;
     CGImageRef image = (__bridge CGImageRef)contents;
     if (YMWPIsCardPicture(image)) {
         objc_setAssociatedObject(layer, kYMWPCardKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -765,6 +832,28 @@ static id YMWPFilterCardContents(CALayer *layer, id contents) {
     }
     if (YMWPInCard(layer) && YMWPIsCardStrip(layer, image)) return nil;
     return contents;
+}
+
+// What's already shown inside a new root.
+static void YMWPSweepBackdrop(CALayer *layer, int depth) {
+    CGColorRef color = layer.backgroundColor;
+    if (color && YMWPFilterBackground(layer, color) != color) {
+        if ([layer.delegate isKindOfClass:UIView.class]) ((UIView *)layer.delegate).backgroundColor = UIColor.clearColor;
+        else layer.backgroundColor = NULL;
+    }
+    id contents = layer.contents;
+    if (contents && YMWPFilterContents(layer, contents) != contents) layer.contents = nil;
+    if (depth <= 0) return;
+    for (CALayer *sublayer in [layer.sublayers copy]) {
+        if ([sublayer isKindOfClass:YMWallpaperPlateLayer.class] || [sublayer.delegate isKindOfClass:YMWallpaperBackdropView.class]) continue;
+        YMWPSweepBackdrop(sublayer, depth - 1);
+    }
+}
+
+static void YMWPMarkBackdropRoot(UIView *view, NSInteger kind) {
+    if (!sWPActive || !view) return;
+    objc_setAssociatedObject(view.layer, kYMWPRootKey, @(kind), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YMWPSweepBackdrop(view.layer, kind == YMWPRootHeader ? 6 : 4);
 }
 
 #pragma mark - Page fades
@@ -1119,12 +1208,15 @@ static void * volatile sWPBaseToken;
 %end
 %end
 
-// Feed cards' backdrops (see YMWPFilterCardContents): Elements views show
-// what they draw through these layers.
+// Elements backdrops (see YMWPFilterContents and YMWPFilterBackground):
+// Elements views show what they draw and their colors through these layers.
 %group WallpaperCards
 %hook _ASDisplayLayer
 - (void)setContents:(id)contents {
-    %orig(YMWPFilterCardContents(self, contents));
+    %orig(YMWPFilterContents(self, contents));
+}
+- (void)setBackgroundColor:(CGColorRef)color {
+    %orig(YMWPFilterBackground(self, color));
 }
 %end
 %end
