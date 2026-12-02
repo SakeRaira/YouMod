@@ -795,6 +795,9 @@ extern void YMDiagnosticsArm(void);
 extern BOOL YMDiagIsArmed(void);
 extern void YMDiagLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 extern NSString *YMDiagTimeRange(CMTimeRange range);
+// CoveringOverlays.x: a share sheet or document picker view entering or
+// leaving a window, so other tweaks' full-screen overlays can be kept off it.
+extern void YMNoteSystemSheetView(UIView *view);
 extern void YMWallpaperOpacityChanged(void);
 extern void YMWallpaperClearElementsView(UIView *view, NSString *identifier);
 extern void YMWallpaperRecheckElementsView(UIView *view);

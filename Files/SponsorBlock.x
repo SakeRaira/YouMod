@@ -87,6 +87,7 @@ static void sbNoteRemoteView(UIView *view) {
     if (view.window) [sbRemoteViews addObject:view];
     else [sbRemoteViews removeObject:view];
     sbScheduleOverlayRefresh();
+    YMNoteSystemSheetView(view);
 }
 
 void sbUpdateOverlayInsetForPivotBar() {
