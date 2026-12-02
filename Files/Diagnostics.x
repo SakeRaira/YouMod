@@ -213,9 +213,17 @@ static const char *YMDiagImageOf(Class cls) {
 }
 
 // AVKit (or the picture-in-picture frameworks under it) rather than YouTube.
+// (Some of AVKit's classes are made at run time, outside any image: those go
+// by name.)
 static BOOL YMDiagIsSystemPiPClass(Class cls) {
     const char *image = YMDiagImageOf(cls);
-    return image && (strstr(image, "/AVKit.framework/") || strstr(image, "Pegasus") || strstr(image, "PictureInPicture"));
+    if (image && (strstr(image, "/AVKit.framework/") || strstr(image, "Pegasus") || strstr(image, "PictureInPicture"))) return YES;
+    NSString *name = NSStringFromClass(cls);
+    if (![name hasPrefix:@"AV"]) return NO;
+    for (NSString *word in @[@"PictureInPicture", @"PlayerController", @"PlaybackState", @"PlatformAdapter"]) {
+        if ([name containsString:word]) return YES;
+    }
+    return NO;
 }
 
 // What picture in picture runs on: YouTube's own frames (sample buffers, where
@@ -241,11 +249,11 @@ static void YMDiagCapturePiP(id impl, AVPictureInPictureController *controller) 
     }
 
     // AVKit's objects: the controller, then what it holds, two levels down.
-    NSArray<NSString *> *words = @[@"skip", @"live", @"seek", @"linear", @"duration", @"timerange", @"playbackstate", @"contenttype", @"scrub", @"interval", @"canplay"];
+    NSArray<NSString *> *words = @[@"skip", @"live", @"seekable", @"canseek", @"linear", @"timerange", @"playbackstate", @"contenttype", @"scrub", @"interval"];
     NSMutableArray *queue = [NSMutableArray arrayWithObject:controller];
     NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
     NSMutableSet *seen = [NSMutableSet set];
-    for (NSUInteger index = 0; index < queue.count && index < 14 && lines.count < 120; index++) {
+    for (NSUInteger index = 0; index < queue.count && index < 16 && lines.count < 160; index++) {
         id object = queue[index];
         NSUInteger depth = depths[index].unsignedIntegerValue;
         if ([seen containsObject:object_getClass(object)]) continue;
@@ -332,7 +340,7 @@ static NSString *YMDiagSetting(NSString *key) {
 static NSMutableDictionary<NSString *, UIView *> *sYMDiagHostViews;
 
 static void YMDiagWalk(UIView *view, NSUInteger depth, NSUInteger maxDepth, NSMutableArray<NSString *> *lines) {
-    if (lines.count >= 300) return;
+    if (lines.count >= 400) return;
     NSString *name = NSStringFromClass(view.class);
     for (NSString *word in @[@"SceneHosting", @"TouchPassthrough", @"LayerHost", @"ScenePresentation", @"RemoteView", @"Popover"]) {
         if ([name containsString:word] && !sYMDiagHostViews[name]) sYMDiagHostViews[name] = view;
@@ -377,6 +385,57 @@ static void YMDiagWalk(UIView *view, NSUInteger depth, NSUInteger maxDepth, NSMu
     for (UIView *sub in view.subviews) YMDiagWalk(sub, depth + 1, maxDepth, lines);
 }
 
+// A layer and what matters to the window server: whether touches may land on
+// it, the security checks over hosted content, and what changes how it's drawn.
+static NSString *YMDiagLayerFacts(CALayer *layer) {
+    NSMutableString *text = [NSMutableString stringWithString:NSStringFromClass(layer.class)];
+    id delegate = layer.delegate;
+    if ([delegate isKindOfClass:UIView.class]) [text appendFormat:@"(%@)", NSStringFromClass([delegate class])];
+    if (layer.name) [text appendFormat:@"'%@'", layer.name];
+    [text appendFormat:@" [%@]", YMDiagRect(layer.frame)];
+    if (layer.hidden) [text appendString:@" hidden"];
+    if (layer.opacity < 0.999) [text appendFormat:@" opacity=%.2f", layer.opacity];
+    if (layer.zPosition != 0) [text appendFormat:@" z=%.0f", layer.zPosition];
+    if (layer.mask) [text appendFormat:@" mask=%@", NSStringFromClass(layer.mask.class)];
+    if (layer.filters.count) [text appendFormat:@" filters=%lu", (unsigned long)layer.filters.count];
+    if (layer.backgroundFilters.count) [text appendFormat:@" backgroundFilters=%lu", (unsigned long)layer.backgroundFilters.count];
+    if (layer.compositingFilter) [text appendFormat:@" compositing=%@", layer.compositingFilter];
+    if (layer.shouldRasterize) [text appendString:@" rasterized"];
+    if (!CATransform3DIsIdentity(layer.transform)) [text appendString:@" transformed"];
+    if (!CATransform3DIsIdentity(layer.sublayerTransform)) [text appendString:@" sublayerTransformed"];
+    for (NSString *name in @[@"allowsHitTesting", @"hitTestsAsOpaque", @"inheritsSecurity", @"stopsSecureSuperlayersValidation",
+                             @"stopsHitTestTransformAccumulation", @"disableUpdateMask", @"contextId"]) {
+        NSString *value = YMDiagCall(layer, name);
+        // (Left out at their usual values.)
+        if (!value || ([name isEqualToString:@"allowsHitTesting"] && [value isEqualToString:@"1"]) ||
+            (![name isEqualToString:@"allowsHitTesting"] && [value isEqualToString:@"0"])) continue;
+        [text appendFormat:@" %@=%@", name, value];
+    }
+    return text;
+}
+
+// From `start` up to the top of its layer tree: each layer, and the layers
+// drawn over it at its level (later siblings that overlap it). Anything of the
+// app's over a sheet from another process takes the sheet's touches.
+static void YMDiagLayerChain(CALayer *start, NSMutableArray<NSString *> *lines) {
+    for (CALayer *layer = start; layer && lines.count < 500; layer = layer.superlayer) {
+        NSMutableString *line = [NSMutableString stringWithFormat:@"  %@", YMDiagLayerFacts(layer)];
+        CALayer *parent = layer.superlayer;
+        NSArray<CALayer *> *siblings = parent.sublayers;
+        NSUInteger index = [siblings indexOfObjectIdenticalTo:layer];
+        if (index != NSNotFound) {
+            NSMutableArray<NSString *> *above = [NSMutableArray array];
+            for (NSUInteger i = index + 1; i < siblings.count && above.count < 8; i++) {
+                CALayer *sibling = siblings[i];
+                if (sibling.hidden || !CGRectIntersectsRect(sibling.frame, layer.frame)) continue;
+                [above addObject:YMDiagLayerFacts(sibling)];
+            }
+            if (above.count) [line appendFormat:@"\n    OVER IT: %@", [above componentsJoinedByString:@" | "]];
+        }
+        [lines addObject:line];
+    }
+}
+
 static NSString *YMDiagReport(void) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     struct utsname system;
@@ -392,6 +451,10 @@ static NSString *YMDiagReport(void) {
     [lines addObject:[NSString stringWithFormat:@"settings: liquidGlass=%@ deviceUI=%@ oled=%@ wallpaper=%@ heavyEffects=%@ telemetry=%@ prefetch=%@",
         YMDiagSetting(LiquidGlass), YMDiagSetting(DeviceUIIndex), YMDiagSetting(OLEDTheme), YMDiagSetting(Wallpaper),
         YMDiagSetting(DisableHeavyEffects), YMDiagSetting(DisableTelemetry), YMDiagSetting(DisablePrefetch)]];
+    // The other tweaks built into the app.
+    [lines addObject:[NSString stringWithFormat:@"tweaks: YouPiP=%@ legacyPiP=%@ · YTweaks virtualBezel=%@ fakeBrightness=%@/%@ nightSchedule=%@ · VolumeBoostYT=%@",
+        YMDiagSetting(@"YouPiPEnabled"), YMDiagSetting(@"LegacyPiP"), YMDiagSetting(@"virtualBezel_enabled"), YMDiagSetting(@"fakeBrightness"),
+        YMDiagSetting(@"fakeBrightness_percent"), YMDiagSetting(@"fakeBrightness_schedule_enabled"), YMDiagSetting(@"VolumeBoostYTEnabled")]];
 
     UIViewController *top = nil;
     UIWindow *topWindow = nil;
@@ -450,8 +513,28 @@ static NSString *YMDiagReport(void) {
         for (NSString *name in sYMDiagHostViews) {
             YMDiagMethods(sYMDiagHostViews[name], UIView.class, @[@"hit", @"touch", @"passthrough", @"interact", @"secur", @"occlu", @"event"], lines);
         }
+        if (host) {
+            [lines addObject:@"layers from the host up:"];
+            YMDiagLayerChain(host.layer, lines);
+        }
     } else {
         [lines addObject:@"top: (nothing presented)"];
+    }
+
+    // The app's other windows on screen, which sit over the main one.
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.hidden || window == topWindow || window.windowLevel <= topWindow.windowLevel) continue;
+            NSMutableArray<NSString *> *flags = [NSMutableArray array];
+            for (NSString *name in @[@"_ignoresHitTest", @"_usesWindowServerHitTesting", @"_isSecure", @"_isHostedInAnotherProcess"]) {
+                NSString *value = YMDiagCall(window, name);
+                if (value) [flags addObject:[NSString stringWithFormat:@"%@=%@", name, value]];
+            }
+            [lines addObject:[NSString stringWithFormat:@"over it, %@ (level %.0f) %@:", NSStringFromClass(window.class), window.windowLevel,
+                [flags componentsJoinedByString:@" "]]];
+            YMDiagWalk(window, 1, 4, lines);
+        }
     }
 
     [lines addObject:@"touches:"];
