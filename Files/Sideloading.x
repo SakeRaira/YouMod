@@ -1,5 +1,6 @@
 // All Codes are adapt from YTLite and uYouEnhanced + Some of my research
 #import "Headers.h"
+#import <dlfcn.h>
 
 // AccessGroupID
 static NSString *accessGroupID() {
@@ -66,27 +67,58 @@ static NSString *accessGroupID() {
 - (BOOL)clientInfraClientConfigIosEnableFillingEncodedHacksInnertubeContext { return NO; }
 %end
 
+// Whether the code at `address` is the app's own (YouTube, the frameworks it
+// ships with, YouMod) rather than iOS's.
+static BOOL YMIsAppCode(const void *address) {
+    static char *appDirectory;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // "<container>/YouTube.app/", found inside image paths whether or not
+        // they start with /private.
+        NSArray<NSString *> *components = NSBundle.mainBundle.bundlePath.pathComponents;
+        if (components.count < 2) return;
+        NSString *tail = [NSString stringWithFormat:@"/%@/%@/", components[components.count - 2], components.lastObject];
+        appDirectory = strdup(tail.fileSystemRepresentation);
+    });
+    Dl_info info;
+    if (!appDirectory || !address || !dladdr(address, &info) || !info.dli_fname) return NO;
+    return strstr(info.dli_fname, appDirectory) != NULL;
+}
+
+// The app passes for YouTube (sign-in checks the bundle ID) only to its own
+// code. iOS gets the real ID: the share sheet and the document picker run in
+// other processes, which take touches only from the app they really belong
+// to, so with the fake ID none of their buttons worked.
 %hook NSBundle
 + (NSBundle *)bundleWithIdentifier:(NSString *)identifier {
     if ([identifier isEqualToString:YT_BUNDLE_ID]) return NSBundle.mainBundle;
     return %orig;
 }
-- (NSString *)bundleIdentifier { return [self isEqual:NSBundle.mainBundle] ? YT_BUNDLE_ID : %orig; }
+- (NSString *)bundleIdentifier {
+    if ([self isEqual:NSBundle.mainBundle] && YMIsAppCode(__builtin_return_address(0))) return YT_BUNDLE_ID;
+    return %orig;
+}
 - (NSDictionary *)infoDictionary {
     NSDictionary *dict = %orig;
     if (![self isEqual:NSBundle.mainBundle]) return dict;
+    BOOL fromApp = YMIsAppCode(__builtin_return_address(0));
+    BOOL design = dict[@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass);
+    if (!fromApp && !design) return dict;
     NSMutableDictionary *info = [dict mutableCopy];
-    if (info[@"CFBundleIdentifier"]) info[@"CFBundleIdentifier"] = YT_BUNDLE_ID;
-    if (info[@"CFBundleDisplayName"]) info[@"CFBundleDisplayName"] = YT_NAME;
-    if (info[@"CFBundleName"]) info[@"CFBundleName"] = YT_NAME;
-    if (info[@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass)) info[@"UIDesignRequiresCompatibility"] = @NO;
+    if (fromApp) {
+        if (info[@"CFBundleIdentifier"]) info[@"CFBundleIdentifier"] = YT_BUNDLE_ID;
+        if (info[@"CFBundleDisplayName"]) info[@"CFBundleDisplayName"] = YT_NAME;
+        if (info[@"CFBundleName"]) info[@"CFBundleName"] = YT_NAME;
+    }
+    if (design) info[@"UIDesignRequiresCompatibility"] = @NO;
     return info;
 }
 - (id)objectForInfoDictionaryKey:(NSString *)key {
     if (![self isEqual:NSBundle.mainBundle]) return %orig;
-    else if ([key isEqualToString:@"CFBundleIdentifier"]) return YT_BUNDLE_ID;
-    else if ([key isEqualToString:@"CFBundleDisplayName"] || [key isEqualToString:@"CFBundleName"]) return YT_NAME;
-    else if ([key isEqualToString:@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass)) return @NO;
+    if ([key isEqualToString:@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass)) return @NO;
+    if (!YMIsAppCode(__builtin_return_address(0))) return %orig;
+    if ([key isEqualToString:@"CFBundleIdentifier"]) return YT_BUNDLE_ID;
+    if ([key isEqualToString:@"CFBundleDisplayName"] || [key isEqualToString:@"CFBundleName"]) return YT_NAME;
     return %orig;
 }
 %end

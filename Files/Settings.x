@@ -402,6 +402,7 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"DISABLE_AUTO_RESUME"), YMLOC(@"DISABLE_AUTO_RESUME_DESC"), DisableAutoResume),
             YMToggle(YMLOC(@"LIVE_RESUME"), YMLOC(@"LIVE_RESUME_DESC"), LiveResume),
             [YMToggle(YMLOC(@"LIVE_RESUME_CONFIRM"), YMLOC(@"LIVE_RESUME_CONFIRM_DESC"), LiveResumeConfirm) visibleWhenBoolKey:LiveResume],
+            YMToggle(YMLOC(@"LIVE_PIP_SKIP"), YMLOC(@"LIVE_PIP_SKIP_DESC"), LivePiPSkip),
             YMToggle(YMLOC(@"AUTO_FULLSCREEN"), YMLOC(@"AUTO_FULLSCREEN_DESC"), AutoFullScreen),
             YMToggle(YMLOC(@"AUTO_EXIT_FULLSCREEN"), YMLOC(@"AUTO_EXIT_FULLSCREEN_DESC"), AutoExitFullScreen),
             YMToggle(YMLOC(@"AUTO_FEED_MUTE"), YMLOC(@"AUTO_FEED_MUTE_DESC"), AutoFeedMute),
@@ -621,6 +622,7 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
         SBButtonKey: @YES,
         DisableHints: @YES,
         LiveResumeConfirm: @YES,
+        LivePiPSkip: @YES,
         RewindSeconds: @10.0,
         ForwardSeconds: @10.0
     }];

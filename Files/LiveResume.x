@@ -194,6 +194,94 @@ static BOOL YMLRIsRewindableLive(YTPlayerViewController *player, YTSingleVideo *
 }
 %end
 
+#pragma mark - Picture in picture
+
+// YouTube gives picture in picture a playback time range: for a video, from
+// the start to its length; for a live stream, one without an end, which AVKit
+// takes as live, so the skip buttons show but are greyed out. A stream that
+// can be rewound gets an end instead, the live edge (kept current while
+// picture in picture is up), as a video would. A skip then goes through
+// YouTube's own handler, which keeps it between the oldest point that can be
+// reached and the live edge.
+
+@interface YTPlayerPIPController : NSObject
+- (CMTimeRange)playbackTimeRangeForCurrentVideo;
+@end
+
+// (MLPIPControllerImpl, which hands the range to AVKit.)
+@interface YMPIPRangeHolder : NSObject
+- (void)setPlaybackTimeRange:(CMTimeRange)range;
+@end
+
+// Past the live edge, so being at it still counts as inside the range.
+static const double kYMLRPiPEdgeMargin = 15.0;
+static NSTimer *sYMLRPiPTimer;
+
+static id YMLRIvar(id object, const char *name) {
+    Ivar ivar = object ? class_getInstanceVariable(object_getClass(object), name) : NULL;
+    return ivar ? object_getIvar(object, ivar) : nil;
+}
+
+@interface YTSingleVideoController (YouModLivePiP)
+- (double)maximumSeekableMediaTime;
+@end
+
+// The single video controller playing in picture in picture, when it's a live
+// stream that can be rewound.
+static YTSingleVideoController *YMLRPiPRewindableLive(YTPlayerPIPController *controller) {
+    YTSingleVideoController *video = YMLRIvar(controller, "_singleVideo");
+    if (![video respondsToSelector:@selector(videoData)] || ![video respondsToSelector:@selector(maximumSeekableMediaTime)]) return nil;
+    YTSingleVideo *single = video.videoData;
+    if (![single respondsToSelector:@selector(isLivePlayback)] || ![single isLivePlayback]) return nil;
+    YTIVideoDetails *details = single.playbackData.playerResponse.playerData.videoDetails;
+    if (![details respondsToSelector:@selector(isLiveDvrEnabled)] || ![details isLiveDvrEnabled]) return nil;
+    return video;
+}
+
+static void YMLRRefreshPiPRange(YTPlayerPIPController *controller) {
+    id pip = YMLRIvar(controller, "_pipController");
+    if (![pip respondsToSelector:@selector(setPlaybackTimeRange:)]) return;
+    [(YMPIPRangeHolder *)pip setPlaybackTimeRange:[controller playbackTimeRangeForCurrentVideo]];
+}
+
+%hook YTPlayerPIPController
+- (CMTimeRange)playbackTimeRangeForCurrentVideo {
+    CMTimeRange range = %orig;
+    if (!IS_ENABLED(LivePiPSkip)) return range;
+    YTSingleVideoController *video = YMLRPiPRewindableLive(self);
+    if (!video) return range;
+    double liveEdge = [video maximumSeekableMediaTime];
+    if (!(liveEdge > 1)) return range;
+    // (Where a video's range starts too: its offset in the player's timeline.)
+    CMTime start = CMTIME_IS_NUMERIC(range.start) ? range.start : kCMTimeZero;
+    return CMTimeRangeMake(start, CMTimeMakeWithSeconds(liveEdge + kYMLRPiPEdgeMargin, 10000));
+}
+
+- (void)didStartPictureInPicture {
+    %orig;
+    [sYMLRPiPTimer invalidate];
+    sYMLRPiPTimer = nil;
+    if (!IS_ENABLED(LivePiPSkip) || !YMLRPiPRewindableLive(self)) return;
+    YMLRRefreshPiPRange(self);
+    // The live edge moves on.
+    __weak YTPlayerPIPController *weakSelf = self;
+    sYMLRPiPTimer = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer) {
+        YTPlayerPIPController *controller = weakSelf;
+        if (!controller) {
+            [timer invalidate];
+            return;
+        }
+        if (YMLRPiPRewindableLive(controller)) YMLRRefreshPiPRange(controller);
+    }];
+}
+
+- (void)didStopPictureInPicture {
+    %orig;
+    [sYMLRPiPTimer invalidate];
+    sYMLRPiPTimer = nil;
+}
+%end
+
 %ctor {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationWillTerminateNotification]) {

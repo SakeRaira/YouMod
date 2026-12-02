@@ -377,6 +377,7 @@
 #define DisableAutoResume @"YouModDisableAutoResume"
 #define LiveResume @"YouModLiveResume"
 #define LiveResumeConfirm @"YouModLiveResumeConfirm"
+#define LivePiPSkip @"YouModLivePiPSkip"
 #define HideContentWarning @"YouModHideContentWarning"
 #define AutoFullScreen @"YouModAutoFullScreen"
 #define PortFull @"YouModPortraitFullscreen"

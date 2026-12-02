@@ -412,6 +412,8 @@
 "LIVE_RESUME_ACTION" = "再開";
 "LIVE_RESUME_STAY" = "最新の位置で見る";
 "LIVE_RESUME_DONE" = "前回の位置から再開しました（最新より %@ 前）";
+"LIVE_PIP_SKIP" = "ライブのPiPでスキップボタンを使う";
+"LIVE_PIP_SKIP_DESC" = "巻き戻して見られるライブでは、PiPの10秒戻し・10秒送りのボタンを押せるようにします。";
 "HIDE_CONTENT_WARNING" = "コンテンツの警告をスキップ";
 "HIDE_CONTENT_WARNING_DESC" = "一部の動画で表示される、センシティブなコンテンツの警告を自動でスキップします。";
 "AUTO_FULLSCREEN" = "自動で全画面";
