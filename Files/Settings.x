@@ -213,6 +213,10 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             });
         }),
         YMToggle(YMLOC(@"AUTO_CLEARCACHE"), YMLOC(@"AUTO_CLEARCACHE_DESC"), AutoClearCache),
+        YMHeader(YMLOC(@"DIAGNOSTICS_HEADER")),
+        YMAction(YMLOC(@"RECORD_DIAGNOSTICS"), YMLOC(@"RECORD_DIAGNOSTICS_DESC"), ^(__unused UIViewController *vc) {
+            YMDiagnosticsArm();
+        }),
     ];
 }
 

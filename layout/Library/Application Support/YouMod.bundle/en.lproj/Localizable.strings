@@ -252,6 +252,11 @@
 "COPY_WALLPAPER_DIAGNOSTICS_DESC" = "After tapping, take a screenshot on the screen to check: a list of what still covers the picture there is copied. Each screenshot adds its screen (up to 5) until YouTube restarts. For reporting problems.";
 "WALLPAPER_DIAGNOSTICS_COPIED" = "Background diagnostics copied (%lu screens)";
 "WALLPAPER_DIAGNOSTICS_ARMED" = "Now take a screenshot on the screen to check";
+"DIAGNOSTICS_HEADER" = "Diagnostics";
+"RECORD_DIAGNOSTICS" = "Record diagnostics";
+"RECORD_DIAGNOSTICS_DESC" = "After tapping, taps and picture-in-picture events are recorded until YouTube restarts. Take a screenshot on the screen with the problem (a share sheet while it is still open): a report is copied each time, keeping the last 3. For reporting problems.";
+"DIAGNOSTICS_ARMED" = "Recording. Reproduce the problem, then take a screenshot";
+"DIAGNOSTICS_COPIED" = "Diagnostics copied (%lu screens)";
 "WALLPAPER_SAVED" = "Background image saved";
 "WALLPAPER_RESTART" = "Image saved. Restart YouTube to show it.";
 "WALLPAPER_INVALID" = "Choose an image.";

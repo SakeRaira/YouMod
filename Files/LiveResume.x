@@ -224,23 +224,35 @@ static id YMLRIvar(id object, const char *name) {
 
 @interface YTSingleVideoController (YouModLivePiP)
 - (double)maximumSeekableMediaTime;
+- (double)minimumSeekableMediaTime;
+- (YTSingleVideoTime *)currentVideoTime;
 @end
 
 // The single video controller playing in picture in picture, when it's a live
-// stream that can be rewound.
-static YTSingleVideoController *YMLRPiPRewindableLive(YTPlayerPIPController *controller) {
+// stream that can be rewound; otherwise nil, and why in `reason` (for the
+// diagnostics).
+static YTSingleVideoController *YMLRPiPRewindableLive(YTPlayerPIPController *controller, NSString **reason) {
     YTSingleVideoController *video = YMLRIvar(controller, "_singleVideo");
-    if (![video respondsToSelector:@selector(videoData)] || ![video respondsToSelector:@selector(maximumSeekableMediaTime)]) return nil;
-    YTSingleVideo *single = video.videoData;
-    if (![single respondsToSelector:@selector(isLivePlayback)] || ![single isLivePlayback]) return nil;
-    YTIVideoDetails *details = single.playbackData.playerResponse.playerData.videoDetails;
-    if (![details respondsToSelector:@selector(isLiveDvrEnabled)] || ![details isLiveDvrEnabled]) return nil;
-    return video;
+    NSString *why = nil;
+    YTSingleVideo *single = nil;
+    YTIVideoDetails *details = nil;
+    if (![video respondsToSelector:@selector(videoData)] || ![video respondsToSelector:@selector(maximumSeekableMediaTime)]) {
+        why = [NSString stringWithFormat:@"_singleVideo is %@", video ? NSStringFromClass(video.class) : @"nil"];
+    } else if (![(single = video.videoData) respondsToSelector:@selector(isLivePlayback)] || ![single isLivePlayback]) {
+        why = @"not live";
+    } else if (![(details = single.playbackData.playerResponse.playerData.videoDetails) respondsToSelector:@selector(isLiveDvrEnabled)] || ![details isLiveDvrEnabled]) {
+        why = @"live without DVR";
+    }
+    if (reason) *reason = why;
+    return why ? nil : video;
 }
 
 static void YMLRRefreshPiPRange(YTPlayerPIPController *controller) {
     id pip = YMLRIvar(controller, "_pipController");
-    if (![pip respondsToSelector:@selector(setPlaybackTimeRange:)]) return;
+    if (![pip respondsToSelector:@selector(setPlaybackTimeRange:)]) {
+        YMDiagLog(@"PiP refresh: _pipController is %@, no setPlaybackTimeRange:", pip ? NSStringFromClass([pip class]) : @"nil");
+        return;
+    }
     [(YMPIPRangeHolder *)pip setPlaybackTimeRange:[controller playbackTimeRangeForCurrentVideo]];
 }
 
@@ -248,20 +260,37 @@ static void YMLRRefreshPiPRange(YTPlayerPIPController *controller) {
 - (CMTimeRange)playbackTimeRangeForCurrentVideo {
     CMTimeRange range = %orig;
     if (!IS_ENABLED(LivePiPSkip)) return range;
-    YTSingleVideoController *video = YMLRPiPRewindableLive(self);
-    if (!video) return range;
+    NSString *reason = nil;
+    YTSingleVideoController *video = YMLRPiPRewindableLive(self, &reason);
+    if (!video) {
+        YMDiagLog(@"PiP range %@ kept: %@", YMDiagTimeRange(range), reason);
+        return range;
+    }
     double liveEdge = [video maximumSeekableMediaTime];
-    if (!(liveEdge > 1)) return range;
+    if (!(liveEdge > 1)) {
+        YMDiagLog(@"PiP range %@ kept: live edge %.2f", YMDiagTimeRange(range), liveEdge);
+        return range;
+    }
     // (Where a video's range starts too: its offset in the player's timeline.)
     CMTime start = CMTIME_IS_NUMERIC(range.start) ? range.start : kCMTimeZero;
-    return CMTimeRangeMake(start, CMTimeMakeWithSeconds(liveEdge + kYMLRPiPEdgeMargin, 10000));
+    CMTimeRange live = CMTimeRangeMake(start, CMTimeMakeWithSeconds(liveEdge + kYMLRPiPEdgeMargin, 10000));
+    if (YMDiagIsArmed()) {
+        double minimum = [video respondsToSelector:@selector(minimumSeekableMediaTime)] ? [video minimumSeekableMediaTime] : -1;
+        double now = [video respondsToSelector:@selector(currentVideoTime)] ? video.currentVideoTime.time : -1;
+        YMDiagLog(@"PiP range %@ -> %@ (seekable %.2f-%.2f, now %.2f)", YMDiagTimeRange(range), YMDiagTimeRange(live), minimum, liveEdge, now);
+    }
+    return live;
 }
 
 - (void)didStartPictureInPicture {
     %orig;
     [sYMLRPiPTimer invalidate];
     sYMLRPiPTimer = nil;
-    if (!IS_ENABLED(LivePiPSkip) || !YMLRPiPRewindableLive(self)) return;
+    NSString *reason = nil;
+    BOOL rewindable = YMLRPiPRewindableLive(self, &reason) != nil;
+    YMDiagLog(@"PiP started: setting %d, rewindable %d %@, _pipController %@", IS_ENABLED(LivePiPSkip), rewindable, reason ?: @"",
+        NSStringFromClass([YMLRIvar(self, "_pipController") class]));
+    if (!IS_ENABLED(LivePiPSkip) || !rewindable) return;
     YMLRRefreshPiPRange(self);
     // The live edge moves on.
     __weak YTPlayerPIPController *weakSelf = self;
@@ -271,7 +300,7 @@ static void YMLRRefreshPiPRange(YTPlayerPIPController *controller) {
             [timer invalidate];
             return;
         }
-        if (YMLRPiPRewindableLive(controller)) YMLRRefreshPiPRange(controller);
+        if (YMLRPiPRewindableLive(controller, NULL)) YMLRRefreshPiPRange(controller);
     }];
 }
 

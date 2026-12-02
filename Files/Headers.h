@@ -789,6 +789,12 @@ extern BOOL YMWallpaperFileExists(void);
 extern void YMWallpaperPresentPicker(UIViewController *presenter);
 extern void YMWallpaperDelete(UIViewController *presenter);
 extern void YMWallpaperCopyDiagnostics(void);
+// On-device diagnostics (Diagnostics.x): armed from settings, it logs touches
+// and picture-in-picture events and copies a report on every screenshot.
+extern void YMDiagnosticsArm(void);
+extern BOOL YMDiagIsArmed(void);
+extern void YMDiagLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+extern NSString *YMDiagTimeRange(CMTimeRange range);
 extern void YMWallpaperOpacityChanged(void);
 extern void YMWallpaperClearElementsView(UIView *view, NSString *identifier);
 extern void YMWallpaperRecheckElementsView(UIView *view);

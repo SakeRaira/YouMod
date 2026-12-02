@@ -252,6 +252,11 @@
 "COPY_WALLPAPER_DIAGNOSTICS_DESC" = "タップしたあと、調べたい画面でスクリーンショットを撮ると、その画面で画像を隠しているものの一覧をコピーします。撮るたびに画面が追加され（最大5画面）、YouTubeを再起動するまで続きます。不具合の報告用です。";
 "WALLPAPER_DIAGNOSTICS_COPIED" = "背景の診断情報をコピーしました（%lu画面分）";
 "WALLPAPER_DIAGNOSTICS_ARMED" = "調べたい画面でスクリーンショットを撮ってください";
+"DIAGNOSTICS_HEADER" = "診断";
+"RECORD_DIAGNOSTICS" = "診断情報を記録";
+"RECORD_DIAGNOSTICS_DESC" = "タップすると、YouTubeを再起動するまでタップやピクチャインピクチャの動きを記録します。不具合が起きている画面で（共有シートなら開いたまま）スクリーンショットを撮るたびに、報告用の情報をコピーします（直近3画面分）。不具合の報告用です。";
+"DIAGNOSTICS_ARMED" = "記録中です。不具合を再現してからスクリーンショットを撮ってください";
+"DIAGNOSTICS_COPIED" = "診断情報をコピーしました（%lu画面分）";
 "WALLPAPER_SAVED" = "背景画像を保存しました";
 "WALLPAPER_RESTART" = "画像を保存しました。表示するには YouTube を再起動してください。";
 "WALLPAPER_INVALID" = "画像を選んでください。";

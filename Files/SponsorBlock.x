@@ -81,6 +81,8 @@ static void sbScheduleOverlayRefresh(void) {
 
 static void sbNoteRemoteView(UIView *view) {
     if (!view) return;
+    YMDiagLog(@"remote view %@ %@ window %@", NSStringFromClass(view.class), view.window ? @"in" : @"out of",
+        view.window ? NSStringFromClass(view.window.class) : @"-");
     if (!sbRemoteViews) sbRemoteViews = [NSHashTable weakObjectsHashTable];
     if (view.window) [sbRemoteViews addObject:view];
     else [sbRemoteViews removeObject:view];
