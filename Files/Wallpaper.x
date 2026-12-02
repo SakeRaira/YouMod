@@ -43,9 +43,6 @@
 @interface YTSubheaderContainerView : UIView
 @end
 
-@interface YTTabTitlesView : UIView
-@end
-
 @interface YTHeaderContentComboView : UIView
 @end
 
