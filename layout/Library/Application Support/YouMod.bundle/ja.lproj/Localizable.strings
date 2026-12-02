@@ -232,6 +232,13 @@
 "HIDE_PLAYABLES_DESC" = "フィードからPlayables（ミニゲーム）を削除します。";
 "HIDE_RELATED_VIDEOS" = "関連動画を非表示";
 "HIDE_RELATED_VIDEOS_DESC" = "フィードとプレーヤーの両方で関連動画を非表示にします。";
+"HIDE_LOW_VIEW_RELATED" = "再生回数の少ない関連動画を非表示";
+"HIDE_LOW_VIEW_RELATED_DESC" = "プレーヤー下の関連動画から、再生回数がこれに満たない動画を非表示にします。再生中の動画と同じチャンネルの動画と、登録チャンネルの動画は残します。登録チャンネルは「登録チャンネル」タブを開くたびに記憶します。";
+"VIEWS_UNDER" = "%@ 回未満";
+"COPY_RELATED_FILTER_LOG" = "関連動画の判定結果をコピー（不具合調査用）";
+"COPY_RELATED_FILTER_LOG_DESC" = "直近の関連動画について、読み取った内容と、残した／隠した理由をコピーします。不具合報告に貼り付けてください。それらの動画のタイトルが含まれます。";
+"RELATED_FILTER_LOG_COPIED" = "関連動画の判定結果をコピーしました";
+"RELATED_FILTER_LOG_EMPTY" = "まだ関連動画を判定していません。先に動画を開いてください。";
 "HIDE_SHORTS_HISTORY" = "履歴のショートを非表示";
 "HIDE_SHORTS_HISTORY_DESC" = "履歴タブのショート欄も削除します。「ショート欄を非表示」をオンにする必要があります。";
 

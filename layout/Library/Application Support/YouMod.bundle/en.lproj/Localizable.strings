@@ -232,6 +232,13 @@
 "HIDE_PLAYABLES_DESC" = "Removes playables (mini-games) from the feed.";
 "HIDE_RELATED_VIDEOS" = "Hide related videos";
 "HIDE_RELATED_VIDEOS_DESC" = "Hide related videos in both the feed and the player";
+"HIDE_LOW_VIEW_RELATED" = "Hide low-view related videos";
+"HIDE_LOW_VIEW_RELATED_DESC" = "Hides related videos under the player that have fewer views than this. Videos from the channel you're watching and from your subscriptions stay. Subscriptions are remembered each time you open the Subscriptions tab.";
+"VIEWS_UNDER" = "Under %@ views";
+"COPY_RELATED_FILTER_LOG" = "Copy related-video decisions (troubleshooting)";
+"COPY_RELATED_FILTER_LOG_DESC" = "Copies what was read from the last related videos and why each was kept or hidden, for a bug report. Includes those videos' titles.";
+"RELATED_FILTER_LOG_COPIED" = "Copied the related-video decisions";
+"RELATED_FILTER_LOG_EMPTY" = "No related videos checked yet. Open a video first.";
 "HIDE_SHORTS_HISTORY" = "Hide Shorts in History";
 "HIDE_SHORTS_HISTORY_DESC" = "Also removes the Shorts shelf from the History tab. Requires \"Hide Shorts shelf\".";
 

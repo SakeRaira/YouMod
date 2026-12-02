@@ -340,6 +340,13 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"EXTRA_SPEED"), YMLOC(@"EXTRA_SPEED_DESC"), ExtraSpeed),
             YMToggle(YMLOC(@"PORTRAIT_FULLSCREEN"), YMLOC(@"PORTRAIT_FULLSCREEN_DESC"), PortFull),
             YMToggle(YMLOC(@"HIDE_RELATED_VIDEOS"), YMLOC(@"HIDE_RELATED_VIDEOS_DESC"), HideRelatedVideos),
+            YMPicker(YMLOC(@"HIDE_LOW_VIEW_RELATED"), YMLOC(@"HIDE_LOW_VIEW_RELATED_DESC"), RelatedMinViewsIndex, (@[YMLOC(@"DISABLED"),
+                [NSString stringWithFormat:YMLOC(@"VIEWS_UNDER"), @"100"], [NSString stringWithFormat:YMLOC(@"VIEWS_UNDER"), @"500"],
+                [NSString stringWithFormat:YMLOC(@"VIEWS_UNDER"), @"1,000"], [NSString stringWithFormat:YMLOC(@"VIEWS_UNDER"), @"5,000"],
+                [NSString stringWithFormat:YMLOC(@"VIEWS_UNDER"), @"10,000"]]), 0),
+            [YMAction(YMLOC(@"COPY_RELATED_FILTER_LOG"), YMLOC(@"COPY_RELATED_FILTER_LOG_DESC"), ^(__unused UIViewController *vc) {
+                YMRelatedFilterCopyLog();
+            }) visibleWhenKey:RelatedMinViewsIndex isNotEqualTo:0],
             YMToggle(YMLOC(@"HIDE_COMMENTS_SECTION"), YMLOC(@"HIDE_COMMENTS_SECTION_DESC"), HideCommentsSection),
             YMToggle(YMLOC(@"HIDE_COMMENTS_PREVIEW"), YMLOC(@"HIDE_COMMENTS_PREVIEW_DESC"), HideCommentsPreview),
             YMPicker(YMLOC(@"DRC_AUDIO_OPTIONS"), YMLOC(@"DRC_AUDIO_OPTIONS_DESC"), AutoDRCAudioIndex, (@[YMLOC(@"DEFAULT"), YMLOC(@"ENABLED"), YMLOC(@"DISABLED")]), 0),

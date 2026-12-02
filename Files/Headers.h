@@ -313,6 +313,7 @@
 #define ShowChannelName @"YouModShowChannelName"
 #define HideHomeTabs @"YouModHideHomeTabs"
 #define HideFeedActions @"YouModHideFeedActions"
+#define RelatedMinViewsIndex @"YouModRelatedMinViewsIndex"
 // Player
 #define WifiQualityIndex @"YouModWifiQualityIndex"
 #define CellQualityIndex @"YouModCellQualityIndex"
@@ -771,6 +772,8 @@ extern NSArray *YMDefaultTabOrder(void);
 extern void YouModShowPill(NSString *message, BOOL success);
 // Copies the node trees of the last feed videos to the clipboard (FeedLayout.x).
 extern void YMFeedLayoutCopy(void);
+// Copies what the related-video filter read and decided (RelatedFilter.x).
+extern void YMRelatedFilterCopyLog(void);
 extern void YMToastPresent(UIView *parent, UIView *toast, BOOL persistent, NSArray<NSLayoutConstraint *> *constraints);
 extern void YMToastRelayout(UIView *parent);
 extern void YouModCheckForUpdateManually(void);
