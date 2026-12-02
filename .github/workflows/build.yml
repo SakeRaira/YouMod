@@ -73,11 +73,11 @@ jobs:
       - name: Stamp version
         run: |
           cd YouMod
-          sed -i '' "s/^Version:.*/Version: $VERSION/" control
-          sed -i '' "s/#define YouModVersion @\".*\"/#define YouModVersion @\"$VERSION\"/" Files/Headers/YouMod.h
-          sed -i '' "s/#define YouModCommit @\".*\"/#define YouModCommit @\"$(git rev-parse HEAD)\"/" Files/Headers/YouMod.h
+          sed -i "s/^Version:.*/Version: $VERSION/" control
+          sed -i "s/#define YouModVersion @\".*\"/#define YouModVersion @\"$VERSION\"/" Files/Headers.h
+          sed -i "s/#define YouModCommit @\".*\"/#define YouModCommit @\"$(git rev-parse HEAD)\"/" Files/Headers.h
           grep '^Version:' control
-          grep 'define YouMod\(Version\|Commit\)' Files/Headers/YouMod.h
+          grep 'define YouMod\(Version\|Commit\)' Files/Headers.h
 
       - name: Build YouMod
         run: |
