@@ -341,7 +341,8 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"NO_AUTO_TRANSLATED_TITLES"), YMLOC(@"NO_AUTO_TRANSLATED_TITLES_DESC"), NoTranslatedTitles),
             YMToggle(YMLOC(@"HOLD_TO_SPEED"), YMLOC(@"HOLD_TO_SPEED_DESC"), HoldToSpeedEnabled),
             [YMSlider(YMLOC(@"PLAYBACK_SPEED"), nil, HoldToSpeedRate, 0.25, 10.0, 0.25, 2.0) visibleWhenBoolKey:HoldToSpeedEnabled],
-            [YMToggle(YMLOC(@"LOCK_SPEED"), YMLOC(@"LOCK_SPEED_DESC"), LockSpeed) visibleWhenBoolKey:HoldToSpeedEnabled],
+            [YMToggle(YMLOC(@"HOLD_TO_SPEED_TOGGLE"), YMLOC(@"HOLD_TO_SPEED_TOGGLE_DESC"), HoldToSpeedToggle) visibleWhenBoolKey:HoldToSpeedEnabled],
+            [[YMToggle(YMLOC(@"LOCK_SPEED"), YMLOC(@"LOCK_SPEED_DESC"), LockSpeed) visibleWhenBoolKey:HoldToSpeedEnabled] visibleWhenBoolKey:HoldToSpeedToggle equals:NO],
             YMHeader(YMLOC(@"INTERFACE")),
             YMNavAction(YMLOC(@"MANAGE_OVERLAY_BUTTONS"), YMLOC(@"MANAGE_OVERLAY_BUTTONS_DESC"), ^(UIViewController *vc) {
                 // Opened from the live hosting page at tap time (never a captured VC).

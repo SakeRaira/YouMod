@@ -325,6 +325,8 @@
 "FEED_LAYOUT_EMPTY" = "No feed videos seen yet. Scroll the feed first.";
 "HOLD_TO_SPEED" = "Hold to speed";
 "HOLD_TO_SPEED_DESC" = "Uses custom hold to speed playback rate.";
+"HOLD_TO_SPEED_TOGGLE" = "Long press to switch";
+"HOLD_TO_SPEED_TOGGLE_DESC" = "A long press keeps the video at this speed after you let go; another long press goes back to the previous speed. The speed carries over to the next video.";
 "HIDE_AUTOPLAY" = "Hide autoplay switch";
 "HIDE_AUTOPLAY_DESC" = "Hide autoplay switch in the video overlay.";
 "HIDE_CAPTIONS_BUTTON" = "Hide captions button";

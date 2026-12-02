@@ -981,7 +981,8 @@ static const void *kYMCachedDisplayedItemsKey = &kYMCachedDisplayedItemsKey;
     if (key) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         [defaults setBool:sender.on forKey:key];
-        if ([key isEqualToString:HoldToSpeedEnabled] && !sender.on) {
+        // Leaving a mode drops its lock; plain hold without Lock speed couldn't release it.
+        if (([key isEqualToString:HoldToSpeedEnabled] || [key isEqualToString:HoldToSpeedToggle]) && !sender.on) {
             [defaults setBool:NO forKey:GlobalSpeedLocked];
         }
         [self updateDisplayedItemsAnimated:YES];

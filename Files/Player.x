@@ -1760,6 +1760,10 @@ static BOOL sYMHoldSpeedActive = NO;
         [YouModPlayerGestures restoreGesturesSuspendedByHold:self];
     }
     if (!IS_ENABLED(HoldToSpeedEnabled) || IS_ENABLED(DisablesLongHold)) return;
+    if (IS_ENABLED(HoldToSpeedToggle)) {
+        [self YouModToggleHoldSpeed:gesture];
+        return;
+    }
     if ([YouModPlayerGestures isRelatedVideosPanelEnabled:self]) return;
 
     CGPoint touchLocation = [gesture locationInView:self.view];
@@ -1865,6 +1869,50 @@ static BOOL sYMHoldSpeedActive = NO;
         [self YouModHideSpeedToast];
     }
 }
+// Toggle mode: each long press switches between the hold speed, kept after the
+// finger lifts (recorded as the global lock), and the speed from before it.
+%new
+- (void)YouModToggleHoldSpeed:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        if ([YouModPlayerGestures isRelatedVideosPanelEnabled:self]) return;
+        CGPoint touchLocation = [gesture locationInView:self.view];
+        if (touchLocation.x > [YouModPlayerGestures remainingOverlayWidth:self fullWidth:self.view.bounds.size.width]) return;
+
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        CGFloat speed = [YouModPlaybackSpeed configuredHoldToSpeedRate];
+        YTMainAppVideoPlayerOverlayViewController *con = [self activeVideoPlayerOverlay];
+        CGFloat currentRate = [con currentPlaybackRate];
+        BOOL atSpeed = fabs(currentRate - speed) < 0.01;
+        // A lock left over from an earlier video or launch, where the rate was
+        // reset since, doesn't count: the press then speeds up again.
+        BOOL latched = IS_ENABLED(GlobalSpeedLocked) && atSpeed;
+        if (!latched && self.playerState != 3) return;
+
+        CGFloat newRate;
+        if (latched) {
+            CGFloat savedNormal = [defaults floatForKey:GlobalSavedNormalRate];
+            newRate = (savedNormal >= 0.25) ? savedNormal : 1.0;
+        } else {
+            if (!atSpeed) [defaults setFloat:(currentRate > 0 ? currentRate : 1.0) forKey:GlobalSavedNormalRate];
+            newRate = speed;
+        }
+        [defaults setBool:!latched forKey:GlobalSpeedLocked];
+        [self setPlaybackRate:newRate];
+
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(YouModHideSpeedToast) object:nil];
+        [self YouModShowSpeedToast:newRate isLocked:!latched];
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+        sYMHoldSpeedActive = YES;
+        [YouModPlayerGestures suspendGesturesForHold:self hold:gesture];
+    } else if (gesture.state == UIGestureRecognizerStateEnded ||
+               gesture.state == UIGestureRecognizerStateCancelled ||
+               gesture.state == UIGestureRecognizerStateFailed) {
+        if (!sYMHoldSpeedActive) return;
+        sYMHoldSpeedActive = NO;
+        // The rate stays; leave the toast up a moment so a quick press still shows it.
+        [self performSelector:@selector(YouModHideSpeedToast) withObject:nil afterDelay:1.0];
+    }
+}
 %new
 - (void)YouModAutoDRCAudio {
     BOOL value = NO;
@@ -1874,7 +1922,9 @@ static BOOL sYMHoldSpeedActive = NO;
 - (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
     %orig;
     if (INTFORVAL(AutoDRCAudioIndex) != 0) [self YouModAutoDRCAudio];
-    if (INTFORVAL(AutoSpeedIndex) != 0) [self YouModSetAutoSpeed];
+    // A toggled-on hold speed carries over to the next video.
+    BOOL toggledOn = IS_ENABLED(HoldToSpeedEnabled) && IS_ENABLED(HoldToSpeedToggle) && IS_ENABLED(GlobalSpeedLocked);
+    if (INTFORVAL(AutoSpeedIndex) != 0 || toggledOn) [self YouModSetAutoSpeed];
 }
 %end
 

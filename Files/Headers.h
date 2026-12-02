@@ -336,6 +336,7 @@
 #define ShortsAutoSpeedIndex @"YouModShortsAutoSpeedIndex"
 #define HoldToSpeedEnabled @"YouModHoldToSpeedEnabled"
 #define HoldToSpeedRate @"YouModHoldToSpeedRate"
+#define HoldToSpeedToggle @"YouModHoldToSpeedToggle"
 #define HideAutoPlayToggle @"YouModHideAutoPlayToggle"
 #define HideCaptionsButton @"YouModHideCaptionsButton"
 #define HideCastButtonPlayer @"YouModHideCastButtonPlayer"
