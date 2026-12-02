@@ -22,6 +22,22 @@ static NSString *GetCacheSize() { // YTLite - @dayanch96
     return [formatter stringFromByteCount:folderSize];
 }
 
+// When this build was made, in the device's time zone, and its commit
+// (stamped by the Makefile).
+static NSString *YMBuildInfoText(void) {
+    NSString *text = @"-";
+#ifdef YOUMOD_BUILD_EPOCH
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateStyle = NSDateFormatterMediumStyle;
+    formatter.timeStyle = NSDateFormatterShortStyle;
+    text = [formatter stringFromDate:[NSDate dateWithTimeIntervalSince1970:YOUMOD_BUILD_EPOCH]];
+#endif
+#ifdef YOUMOD_COMMIT
+    if (YOUMOD_COMMIT) text = [NSString stringWithFormat:@"%@ · %07llx", text, (unsigned long long)YOUMOD_COMMIT];
+#endif
+    return text;
+}
+
 #pragma mark - Custom YouMod home page
 
 // Custom YouMod home page rows, built in -updateYouModSectionWithEntry: and cached
@@ -542,6 +558,13 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
     [homeItems addObject:YMAction(YMLOC(@"SOURCE_CODES"), YMLOC(@"SOURCE_CODES_DESC"), ^(UIViewController *vc) {
         (void)vc;
         [%c(YTUIUtils) openURL:[NSURL URLWithString:@"https://github.com/Tonwalter888/YouMod"]];
+    })];
+    // Build date (tap to copy it).
+    NSString *buildInfo = YMBuildInfoText();
+    [homeItems addObject:YMAction(YMLOC(@"BUILD_INFO"), buildInfo, ^(UIViewController *vc) {
+        (void)vc;
+        UIPasteboard.generalPasteboard.string = buildInfo;
+        YouModShowPill(YMLOC(@"BUILD_INFO_COPIED"), YES);
     })];
 
     gYMYouModHomeItems = [homeItems copy];

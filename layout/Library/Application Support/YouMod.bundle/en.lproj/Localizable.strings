@@ -257,6 +257,8 @@
 "WALLPAPER_IMPORT_FAILED" = "Could not read that image.";
 "WALLPAPER_DELETED" = "Background image deleted";
 "WALLPAPER_DELETE_FAILED" = "Could not delete the background image.";
+"BUILD_INFO" = "Build date";
+"BUILD_INFO_COPIED" = "Build info copied";
 "HIDE_SHORTS_HISTORY" = "Hide Shorts in History";
 "HIDE_SHORTS_HISTORY_DESC" = "Also removes the Shorts shelf from the History tab. Requires \"Hide Shorts shelf\".";
 

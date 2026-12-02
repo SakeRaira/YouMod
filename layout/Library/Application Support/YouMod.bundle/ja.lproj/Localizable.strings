@@ -257,6 +257,8 @@
 "WALLPAPER_IMPORT_FAILED" = "画像を読み込めませんでした。";
 "WALLPAPER_DELETED" = "背景画像を削除しました";
 "WALLPAPER_DELETE_FAILED" = "背景画像を削除できませんでした。";
+"BUILD_INFO" = "ビルド日時";
+"BUILD_INFO_COPIED" = "ビルド情報をコピーしました";
 "HIDE_SHORTS_HISTORY" = "履歴のショートを非表示";
 "HIDE_SHORTS_HISTORY_DESC" = "履歴タブのショート欄も削除します。「ショート欄を非表示」をオンにする必要があります。";
 
