@@ -204,6 +204,22 @@ static NSString *YMDiagIvar(id object, const char *name) {
     return [NSString stringWithFormat:@"(%s)", type];
 }
 
+// An object's plain ivars (times, numbers, flags) with their values.
+static NSString *YMDiagPlainIvars(id object) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (Class cls = [object class]; cls && cls != NSObject.class; cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (type && type[0] == '@') continue;
+            [parts addObject:[NSString stringWithFormat:@"%s=%@", ivar_getName(ivars[i]), YMDiagIvar(object, ivar_getName(ivars[i]))]];
+        }
+        free(ivars);
+    }
+    return [parts componentsJoinedByString:@", "];
+}
+
 static NSString *sYMDiagPiP;
 
 static NSString *YMDiagTimeRanges(NSArray<NSValue *> *ranges) {
@@ -247,16 +263,7 @@ static void YMDiagCapturePiP(id impl, AVPictureInPictureController *controller) 
         controller.requiresLinearPlayback, controller.isPictureInPictureActive]];
     // YouTube's controller: its plain values (times, flags, the ad badge) and
     // what it holds.
-    NSMutableArray<NSString *> *state = [NSMutableArray array];
-    unsigned int ivarCount = 0;
-    Ivar *ownIvars = class_copyIvarList([impl class], &ivarCount);
-    for (unsigned int i = 0; i < ivarCount; i++) {
-        const char *type = ivar_getTypeEncoding(ownIvars[i]);
-        if (type && type[0] == '@') continue;
-        [state addObject:[NSString stringWithFormat:@"%s=%@", ivar_getName(ownIvars[i]), YMDiagIvar(impl, ivar_getName(ownIvars[i]))]];
-    }
-    free(ownIvars);
-    [lines addObject:[NSString stringWithFormat:@" YouTube state { %@ } objects { %@ }", [state componentsJoinedByString:@", "], YMDiagObjectIvars(impl)]];
+    [lines addObject:[NSString stringWithFormat:@" YouTube state { %@ } objects { %@ }", YMDiagPlainIvars(impl), YMDiagObjectIvars(impl)]];
     AVPlayer *player = playerLayer.player;
     AVPlayerItem *item = player.currentItem;
     if (item) {
@@ -287,6 +294,16 @@ static void YMDiagCapturePiP(id impl, AVPictureInPictureController *controller) 
             if (value) [times addObject:[NSString stringWithFormat:@"%@=%@", name, value]];
         }
         if (times.count) [lines addObject:[NSString stringWithFormat:@"  times: %@", [times componentsJoinedByString:@", "]]];
+        // What the system's picture-in-picture window is told: what kind of
+        // content, its times, and whether it may skip.
+        SEL playbackState = NSSelectorFromString(@"playbackState");
+        if ([NSStringFromClass([object class]) hasPrefix:@"PG"] && [object respondsToSelector:playbackState]) {
+            id state = ((id (*)(id, SEL))objc_msgSend)(object, playbackState);
+            NSString *text = [[state description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+            if (text.length > 1500) text = [text substringToIndex:1500];
+            [lines addObject:[NSString stringWithFormat:@"  playbackState %@ { %@ } { %@ } %@", state ? NSStringFromClass([state class]) : @"nil",
+                YMDiagPlainIvars(state), YMDiagObjectIvars(state), text]];
+        }
         YMDiagMethods(object, nil, words, lines);
         if (depth >= 2) continue;
         for (Class cls = object_getClass(object); cls && cls != NSObject.class; cls = class_getSuperclass(cls)) {

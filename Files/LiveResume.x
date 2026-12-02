@@ -1,4 +1,5 @@
 #import "Headers.h"
+#import <objc/message.h>
 
 // A live stream that can be rewound (DVR) opens at the live edge every time.
 // This remembers where each one was being watched and, when it's opened
@@ -196,7 +197,8 @@ static BOOL YMLRIsRewindableLive(YTPlayerViewController *player, YTSingleVideo *
 
 #pragma mark - Picture in picture
 
-// YouTube gives picture in picture a playback time range: for a video, from
+// When picture in picture shows YouTube's own frames (for an AVPlayer, see
+// "AVKit's own player" below), YouTube gives it a playback time range: for a video, from
 // the start to its length; for a live stream, one without an end, which AVKit
 // takes as live, so the skip buttons show but are greyed out. A stream that
 // can be rewound gets an end instead, the live edge (kept current while
@@ -247,7 +249,17 @@ static YTSingleVideoController *YMLRPiPRewindableLive(YTPlayerPIPController *con
     return why ? nil : video;
 }
 
+// Has AVKit read the state of an AVPlayer in picture in picture again (see
+// "AVKit's own player" below); it otherwise does only when something it
+// watches changes.
+static void YMLRRefreshAVKitPiP(YTPlayerPIPController *controller) {
+    id pip = YMLRIvar(YMLRIvar(YMLRIvar(controller, "_pipController"), "_pictureInPictureController"), "_platformAdapter");
+    SEL update = NSSelectorFromString(@"_updateProxyPlaybackState");
+    if ([pip respondsToSelector:update]) ((void (*)(id, SEL))objc_msgSend)(pip, update);
+}
+
 static void YMLRRefreshPiPRange(YTPlayerPIPController *controller) {
+    YMLRRefreshAVKitPiP(controller);
     id pip = YMLRIvar(controller, "_pipController");
     if (![pip respondsToSelector:@selector(setPlaybackTimeRange:)]) {
         YMDiagLog(@"PiP refresh: _pipController is %@, no setPlaybackTimeRange:", pip ? NSStringFromClass([pip class]) : @"nil");
@@ -292,8 +304,13 @@ static void YMLRRefreshPiPRange(YTPlayerPIPController *controller) {
         NSStringFromClass([YMLRIvar(self, "_pipController") class]));
     if (!IS_ENABLED(LivePiPSkip) || !rewindable) return;
     YMLRRefreshPiPRange(self);
-    // The live edge moves on.
+    // (Again once AVKit has set itself up for the window.)
     __weak YTPlayerPIPController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        YTPlayerPIPController *controller = weakSelf;
+        if (controller) YMLRRefreshAVKitPiP(controller);
+    });
+    // The live edge moves on.
     sYMLRPiPTimer = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer) {
         YTPlayerPIPController *controller = weakSelf;
         if (!controller) {
@@ -311,6 +328,119 @@ static void YMLRRefreshPiPRange(YTPlayerPIPController *controller) {
 }
 %end
 
+#pragma mark - AVKit's own player
+
+// For most live streams, picture in picture plays an AVPlayer rather than
+// YouTube's frames, and AVKit judges the skip buttons by itself, from its
+// player controller (AVPlayerController). With some streams (low-latency ones
+// so far) that controller loses how far back the stream reaches: no seekable
+// range and no end, so it calls the stream unseekable and greys the buttons
+// out, though the player item still has its window. While the setting is on,
+// a live stream with at least a minute to rewind gets the item's own window in
+// place of the lost one. A stream AVKit already sees as seekable is left alone.
+
+static const double kYMLRMinimumDVRWindow = 60.0;
+
+@interface AVPlayerController : NSObject
+- (AVPlayer *)player;
+- (double)minTime;
+- (double)maxTime;
+- (double)contentDurationWithinEndTimes;
+@end
+
+// The item's seekable window, for a live stream (no fixed length) that can be
+// rewound for at least a minute.
+static BOOL YMLRItemDVRWindow(AVPlayerController *controller, CMTimeRange *window) {
+    if (!IS_ENABLED(LivePiPSkip) || ![controller respondsToSelector:@selector(player)]) return NO;
+    AVPlayer *player = controller.player;
+    AVPlayerItem *item = [player isKindOfClass:AVPlayer.class] ? player.currentItem : nil;
+    if (!item || item.status != AVPlayerItemStatusReadyToPlay || !CMTIME_IS_INDEFINITE(item.duration)) return NO;
+    CMTimeRange total = kCMTimeRangeInvalid;
+    for (NSValue *value in item.seekableTimeRanges) {
+        CMTimeRange range = value.CMTimeRangeValue;
+        if (!CMTIMERANGE_IS_VALID(range) || CMTIMERANGE_IS_EMPTY(range)) continue;
+        total = CMTIMERANGE_IS_VALID(total) ? CMTimeRangeGetUnion(total, range) : range;
+    }
+    if (!CMTIMERANGE_IS_VALID(total) || !(CMTimeGetSeconds(total.duration) >= kYMLRMinimumDVRWindow)) return NO;
+    if (window) *window = total;
+    return YES;
+}
+
+static void YMLRNoteLostWindow(NSString *what, CMTimeRange window) {
+    if (!YMDiagIsArmed()) return;
+    // (Asked for often: every 5 seconds at most.)
+    static CFTimeInterval last;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - last < 5) return;
+    last = now;
+    YMDiagLog(@"PiP AVKit lost the seekable window (%@): using the item's %@", what, YMDiagTimeRange(window));
+}
+
+%hook AVPlayerController
+- (BOOL)canSeek {
+    BOOL can = %orig;
+    CMTimeRange window;
+    if (can || !YMLRItemDVRWindow(self, &window)) return can;
+    YMLRNoteLostWindow(@"canSeek", window);
+    return YES;
+}
+- (BOOL)hasSeekableLiveStreamingContent {
+    BOOL has = %orig;
+    CMTimeRange window;
+    if (has || !YMLRItemDVRWindow(self, &window)) return has;
+    YMLRNoteLostWindow(@"hasSeekableLiveStreamingContent", window);
+    return YES;
+}
+- (BOOL)canSeekToBeginning {
+    return %orig || YMLRItemDVRWindow(self, NULL);
+}
+- (BOOL)canSeekToEnd {
+    return %orig || YMLRItemDVRWindow(self, NULL);
+}
+- (NSArray<NSValue *> *)seekableTimeRanges {
+    NSArray<NSValue *> *ranges = %orig;
+    if (ranges.count || !YMLRItemDVRWindow(self, NULL)) return ranges;
+    return self.player.currentItem.seekableTimeRanges;
+}
+%end
+
+// (Hooked only when they return a double, as they do on iOS 27: one hooked as
+// the wrong type would hand back garbage.)
+%group YMLRAVKitTimes
+%hook AVPlayerController
+- (double)minTime {
+    double time = %orig;
+    CMTimeRange window;
+    if (!YMLRItemDVRWindow(self, &window)) return time;
+    double start = CMTimeGetSeconds(window.start), end = CMTimeGetSeconds(CMTimeRangeGetEnd(window));
+    return (isfinite(time) && time >= start && time <= end) ? time : start;
+}
+- (double)maxTime {
+    double time = %orig;
+    CMTimeRange window;
+    if (!YMLRItemDVRWindow(self, &window)) return time;
+    double start = CMTimeGetSeconds(window.start), end = CMTimeGetSeconds(CMTimeRangeGetEnd(window));
+    if (isfinite(time) && time >= start && time <= end) return time;
+    YMLRNoteLostWindow(@"maxTime", window);
+    return end;
+}
+- (double)contentDurationWithinEndTimes {
+    double duration = %orig;
+    if (isfinite(duration)) return duration;
+    CMTimeRange window;
+    return YMLRItemDVRWindow(self, &window) ? CMTimeGetSeconds(window.duration) : duration;
+}
+%end
+%end
+
+static BOOL YMLRReturnsDouble(Class cls, SEL selector) {
+    Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
+    if (!method) return NO;
+    char type[8] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    return type[0] == 'd';
+}
+
 %ctor {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[UIApplicationDidEnterBackgroundNotification, UIApplicationWillTerminateNotification]) {
@@ -319,4 +449,9 @@ static void YMLRRefreshPiPRange(YTPlayerPIPController *controller) {
         }];
     }
     %init;
+    Class playerController = objc_getClass("AVPlayerController");
+    if (YMLRReturnsDouble(playerController, @selector(minTime)) && YMLRReturnsDouble(playerController, @selector(maxTime)) &&
+        YMLRReturnsDouble(playerController, @selector(contentDurationWithinEndTimes))) {
+        %init(YMLRAVKitTimes);
+    }
 }
