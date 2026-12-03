@@ -1381,6 +1381,10 @@ static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
             return IS_ENABLED(SeekOnOverlay) && vidfreecon.state != 4;
         } else {
             if (!IS_ENABLED(GestureControls)) return NO;
+            // "Two fingers only": a one-finger swipe is left to YouTube (full
+            // screen, mini player). Asked once the fingers have moved, so both
+            // are down by then.
+            if (IS_ENABLED(GestureTwoFingers) && panGesture.numberOfTouches < 2) return NO;
 
             float areaPercent = 0.15;
             int areaSetting = INTFORVAL(GestureActivationArea);

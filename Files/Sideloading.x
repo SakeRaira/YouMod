@@ -1,6 +1,5 @@
 // All Codes are adapt from YTLite and uYouEnhanced + Some of my research
 #import "Headers.h"
-#import <dlfcn.h>
 
 // AccessGroupID
 static NSString *accessGroupID() {
@@ -67,58 +66,80 @@ static NSString *accessGroupID() {
 - (BOOL)clientInfraClientConfigIosEnableFillingEncodedHacksInnertubeContext { return NO; }
 %end
 
-// Whether the code at `address` is the app's own (YouTube, the frameworks it
-// ships with, YouMod) rather than iOS's.
-static BOOL YMIsAppCode(const void *address) {
-    static char *appDirectory;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        // "<container>/YouTube.app/", found inside image paths whether or not
-        // they start with /private.
-        NSArray<NSString *> *components = NSBundle.mainBundle.bundlePath.pathComponents;
-        if (components.count < 2) return;
-        NSString *tail = [NSString stringWithFormat:@"/%@/%@/", components[components.count - 2], components.lastObject];
-        appDirectory = strdup(tail.fileSystemRepresentation);
-    });
-    Dl_info info;
-    if (!appDirectory || !address || !dladdr(address, &info) || !info.dli_fname) return NO;
-    return strstr(info.dli_fname, appDirectory) != NULL;
-}
-
-// The app passes for YouTube (sign-in checks the bundle ID) only to its own
-// code. iOS gets the real ID: the share sheet and the document picker run in
-// other processes, which take touches only from the app they really belong
-// to, so with the fake ID none of their buttons worked.
+// The app passes for YouTube to everyone, iOS included: adding a Google
+// account was refused while only the app's own code was told the fake ID.
+// (That was tried for the share sheet's dead buttons; their cause turned out
+// to be another tweak's overlay, see CoveringOverlays.x.)
 %hook NSBundle
 + (NSBundle *)bundleWithIdentifier:(NSString *)identifier {
     if ([identifier isEqualToString:YT_BUNDLE_ID]) return NSBundle.mainBundle;
     return %orig;
 }
-- (NSString *)bundleIdentifier {
-    if ([self isEqual:NSBundle.mainBundle] && YMIsAppCode(__builtin_return_address(0))) return YT_BUNDLE_ID;
-    return %orig;
-}
+- (NSString *)bundleIdentifier { return [self isEqual:NSBundle.mainBundle] ? YT_BUNDLE_ID : %orig; }
 - (NSDictionary *)infoDictionary {
     NSDictionary *dict = %orig;
     if (![self isEqual:NSBundle.mainBundle]) return dict;
-    BOOL fromApp = YMIsAppCode(__builtin_return_address(0));
-    BOOL design = dict[@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass);
-    if (!fromApp && !design) return dict;
     NSMutableDictionary *info = [dict mutableCopy];
-    if (fromApp) {
-        if (info[@"CFBundleIdentifier"]) info[@"CFBundleIdentifier"] = YT_BUNDLE_ID;
-        if (info[@"CFBundleDisplayName"]) info[@"CFBundleDisplayName"] = YT_NAME;
-        if (info[@"CFBundleName"]) info[@"CFBundleName"] = YT_NAME;
-    }
-    if (design) info[@"UIDesignRequiresCompatibility"] = @NO;
+    if (info[@"CFBundleIdentifier"]) info[@"CFBundleIdentifier"] = YT_BUNDLE_ID;
+    if (info[@"CFBundleDisplayName"]) info[@"CFBundleDisplayName"] = YT_NAME;
+    if (info[@"CFBundleName"]) info[@"CFBundleName"] = YT_NAME;
+    if (info[@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass)) info[@"UIDesignRequiresCompatibility"] = @NO;
     return info;
 }
 - (id)objectForInfoDictionaryKey:(NSString *)key {
     if (![self isEqual:NSBundle.mainBundle]) return %orig;
-    if ([key isEqualToString:@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass)) return @NO;
-    if (!YMIsAppCode(__builtin_return_address(0))) return %orig;
     if ([key isEqualToString:@"CFBundleIdentifier"]) return YT_BUNDLE_ID;
     if ([key isEqualToString:@"CFBundleDisplayName"] || [key isEqualToString:@"CFBundleName"]) return YT_NAME;
+    if ([key isEqualToString:@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass)) return @NO;
+    return %orig;
+}
+%end
+
+// Diagnostics for sign-in: the errors Google's sign-in code makes and the
+// pages it opens (host and path only).
+@class ASWebAuthenticationSession, SFSafariViewController, WKWebView, WKNavigation;
+
+static BOOL YMIsSignInErrorDomain(NSString *domain) {
+    for (NSString *word in @[@"SSO", @"Sso", @"Auth", @"auth", @"GTM", @"HTTPStatus", @"Gaia", @"Folsom", @"SignIn"]) {
+        if ([domain rangeOfString:word].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+static NSString *YMSignInPage(NSURL *url) {
+    return url ? [NSString stringWithFormat:@"%@%@", url.host ?: url.scheme, url.path] : @"nil";
+}
+
+%hook NSError
+- (instancetype)initWithDomain:(NSErrorDomain)domain code:(NSInteger)code userInfo:(NSDictionary<NSErrorUserInfoKey, id> *)userInfo {
+    self = %orig;
+    if (YMDiagIsArmed() && [domain isKindOfClass:NSString.class] && YMIsSignInErrorDomain(domain)) {
+        NSString *info = userInfo.count ? userInfo.description : @"";
+        if (info.length > 400) info = [info substringToIndex:400];
+        YMDiagLog(@"sign-in error %@ %ld %@", domain, (long)code, [info stringByReplacingOccurrencesOfString:@"\n" withString:@" "]);
+    }
+    return self;
+}
+%end
+
+%hook ASWebAuthenticationSession
+- (instancetype)initWithURL:(NSURL *)URL callbackURLScheme:(NSString *)callbackURLScheme completionHandler:(id)completionHandler {
+    YMDiagLog(@"sign-in web session %@ callback=%@", YMSignInPage(URL), callbackURLScheme);
+    return %orig;
+}
+%end
+
+%hook SFSafariViewController
+- (instancetype)initWithURL:(NSURL *)URL configuration:(id)configuration {
+    YMDiagLog(@"sign-in Safari view %@", YMSignInPage(URL));
+    return %orig;
+}
+%end
+
+%hook WKWebView
+- (WKNavigation *)loadRequest:(NSURLRequest *)request {
+    NSString *host = request.URL.host;
+    if ([host hasSuffix:@"google.com"] || [host hasSuffix:@"youtube.com"]) YMDiagLog(@"web view loads %@", YMSignInPage(request.URL));
     return %orig;
 }
 %end
