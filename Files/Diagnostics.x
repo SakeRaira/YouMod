@@ -524,8 +524,8 @@ static NSString *YMDiagReport(void) {
         YMDiagSetting(LiquidGlass), YMDiagSetting(DeviceUIIndex), YMDiagSetting(OLEDTheme), YMDiagSetting(Wallpaper),
         YMDiagSetting(DisableHeavyEffects), YMDiagSetting(DisableTelemetry), YMDiagSetting(DisablePrefetch)]];
     // The other tweaks built into the app.
-    [lines addObject:[NSString stringWithFormat:@"tweaks: YouPiP=%@ legacyPiP=%@ · YTweaks virtualBezel=%@ fakeBrightness=%@/%@ nightSchedule=%@ · VolumeBoostYT=%@",
-        YMDiagSetting(@"YouPiPEnabled"), YMDiagSetting(@"LegacyPiP"), YMDiagSetting(@"virtualBezel_enabled"), YMDiagSetting(@"fakeBrightness"),
+    [lines addObject:[NSString stringWithFormat:@"tweaks: YouPiP=%@ legacyPiP=%@ noMiniPlayerPiP=%@ · YTweaks virtualBezel=%@ fakeBrightness=%@/%@ nightSchedule=%@ · VolumeBoostYT=%@",
+        YMDiagSetting(@"YouPiPEnabled"), YMDiagSetting(@"LegacyPiP"), YMDiagSetting(@"NoMiniPlayerPiPKey"), YMDiagSetting(@"virtualBezel_enabled"), YMDiagSetting(@"fakeBrightness"),
         YMDiagSetting(@"fakeBrightness_percent"), YMDiagSetting(@"fakeBrightness_schedule_enabled"), YMDiagSetting(@"VolumeBoostYTEnabled")]];
 
     UIViewController *top = nil;
