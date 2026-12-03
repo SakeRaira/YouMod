@@ -1349,6 +1349,30 @@ static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
 }
 %end
 
+// What the player's pan was let begin for (gestureRecognizerShouldBegin:):
+// 1 brightness/volume/speed, 2 seeking; and for 1, which of the three.
+static int sYMPanMode;
+static int sYMPanControl;
+
+// What a swipe adjusts, from the side it starts on: 0 nothing (gestures off,
+// one finger with "Two fingers only", the middle or a side set to none),
+// 1 brightness, 2 volume, 3 speed.
+static int YMGestureControlType(YTPlayerViewController *player, UIPanGestureRecognizer *pan) {
+    if (!IS_ENABLED(GestureControls)) return 0;
+    // "Two fingers only": a one-finger swipe is left to YouTube (full screen,
+    // mini player). Asked once the fingers have moved, so both are down by then.
+    if (IS_ENABLED(GestureTwoFingers) && pan.numberOfTouches < 2) return 0;
+    static const float areas[] = {0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50};
+    int areaSetting = INTFORVAL(GestureActivationArea);
+    float area = areaSetting >= 0 && areaSetting < 9 ? areas[areaSetting] : 0.15;
+    CGFloat x = [pan locationInView:player.view].x;
+    CGFloat activeWidth = [YouModPlayerGestures remainingOverlayWidth:player fullWidth:player.view.bounds.size.width];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (x <= activeWidth * area) return [defaults objectForKey:LeftSideGesture] ? INTFORVAL(LeftSideGesture) : 1;
+    if (x >= activeWidth * (1.0 - area)) return [defaults objectForKey:RightSideGesture] ? INTFORVAL(RightSideGesture) : 2;
+    return 0;
+}
+
 %hook YTPlayerViewController
 %property (nonatomic, retain) UIPanGestureRecognizer *YouModPanGesture;
 %property (nonatomic, retain) UITapGestureRecognizer *YouModTapGesture;
@@ -1373,53 +1397,44 @@ static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
         if (startLocation.x > activeWidth) return NO;
 
         BOOL isHorizontal = fabs(velocity.x) > fabs(velocity.y);
-
+        // Brightness, volume and speed: up and down swipes, or left and right
+        // ones with "Horizontal swipes" (up and down are then YouTube's).
+        BOOL controlSwipe = IS_ENABLED(GestureHorizontal) ? isHorizontal : !isHorizontal;
+        int control = controlSwipe ? YMGestureControlType(self, panGesture) : 0;
+        if (control) {
+            sYMPanMode = 1;
+            sYMPanControl = control;
+            return YES;
+        }
         if (isHorizontal) {
             YTMainAppVideoPlayerOverlayView *ov = [YouModPlayerGestures mainVideoOverlayForPlayer:self];
             YTVideoFreeZoomOverlayView *vidfreeov = ov.videoFreeZoomOverlayView;
             YTVideoFreeZoomOverlayController *vidfreecon = [vidfreeov valueForKey:@"_delegate"];
-            return IS_ENABLED(SeekOnOverlay) && vidfreecon.state != 4;
-        } else {
-            if (!IS_ENABLED(GestureControls)) return NO;
-            // "Two fingers only": a one-finger swipe is left to YouTube (full
-            // screen, mini player). Asked once the fingers have moved, so both
-            // are down by then.
-            if (IS_ENABLED(GestureTwoFingers) && panGesture.numberOfTouches < 2) return NO;
-
-            float areaPercent = 0.15;
-            int areaSetting = INTFORVAL(GestureActivationArea);
-            if (areaSetting == 0) areaPercent = 0.10;
-            else if (areaSetting == 2) areaPercent = 0.20;
-            else if (areaSetting == 3) areaPercent = 0.25;
-            else if (areaSetting == 4) areaPercent = 0.30;
-            else if (areaSetting == 5) areaPercent = 0.35;
-            else if (areaSetting == 6) areaPercent = 0.40;
-            else if (areaSetting == 7) areaPercent = 0.45;
-            else if (areaSetting == 8) areaPercent = 0.50;
-
-            int leftAction = [[NSUserDefaults standardUserDefaults] objectForKey:LeftSideGesture] ? INTFORVAL(LeftSideGesture) : 1;
-            int rightAction = [[NSUserDefaults standardUserDefaults] objectForKey:RightSideGesture] ? INTFORVAL(RightSideGesture) : 2;
-
-            if (startLocation.x > activeWidth * areaPercent && startLocation.x < activeWidth * (1.0 - areaPercent)) return NO;
-            if (startLocation.x <= activeWidth * areaPercent && leftAction == 0) return NO;
-            if (startLocation.x >= activeWidth * (1.0 - areaPercent) && rightAction == 0) return NO;
-
-            return YES;
+            if (IS_ENABLED(SeekOnOverlay) && vidfreecon.state != 4) {
+                sYMPanMode = 2;
+                sYMPanControl = 0;
+                return YES;
+            }
         }
+        return NO;
     }
     return YES;
 }
 %new
 - (void)YouModHandlePanGesture:(UIPanGestureRecognizer *)panGestureRecognizer {
-    // 0 = None, 1 = Vertical (Bright/Vol/Speed), 2 = Horizontal (Scrub)
-    static int currentPanMode = 0; 
-    
+    // 0 = None, 1 = Bright/Vol/Speed, 2 = Scrub
+    static int currentPanMode = 0;
+
     static float initialVolume;
     static float initialBrightness;
     static float initialSpeed;
     static int controlType = 0;
     static CGFloat deadzoneStartingTranslation;
     static CGFloat sensitivityFactor = 1.0;
+    // Left and right swipes ("Horizontal swipes"), and the distance that
+    // covers the whole range.
+    static BOOL across;
+    static CGFloat span;
 
     YTMainAppVideoPlayerOverlayViewController *ovcon = [self activeVideoPlayerOverlay];
 
@@ -1437,14 +1452,8 @@ static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
     }
 
     if (panGestureRecognizer.state == UIGestureRecognizerStateBegan) {
-        CGPoint velocity = [panGestureRecognizer velocityInView:self.view];
-        BOOL isHorizontal = fabs(velocity.x) > fabs(velocity.y);
-
-        if (isHorizontal && IS_ENABLED(SeekOnOverlay)) {
-            currentPanMode = 2;
-        } else if (!isHorizontal && IS_ENABLED(GestureControls)) {
-            currentPanMode = 1;
-        }
+        // As decided when it was let begin.
+        currentPanMode = sYMPanMode;
 
         if (currentPanMode == 2) {
             YTMainAppVideoPlayerOverlayView *ovview = [ovcon videoPlayerOverlayView];
@@ -1452,33 +1461,16 @@ static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
             YTPlayerBarController *playerbarcon = [wth valueForKey:@"_delegate"];
             [playerbarcon didScrub:panGestureRecognizer];
         } else if (currentPanMode == 1) {
-            CGPoint startLocation = [panGestureRecognizer locationInView:self.view];
             CGFloat activeWidth = [YouModPlayerGestures remainingOverlayWidth:self fullWidth:self.view.bounds.size.width];
+            controlType = sYMPanControl;
+            across = IS_ENABLED(GestureHorizontal);
+            // Across, half the width: about the height in full screen, and
+            // room to go both ways from where a swipe starts.
+            span = across ? activeWidth / 2.0 : self.view.bounds.size.height;
 
-            float areaPercent = 0.15;
-            int areaSetting = INTFORVAL(GestureActivationArea);
-            if (areaSetting == 0) areaPercent = 0.10;
-            else if (areaSetting == 2) areaPercent = 0.20;
-            else if (areaSetting == 3) areaPercent = 0.25;
-            else if (areaSetting == 4) areaPercent = 0.30;
-            else if (areaSetting == 5) areaPercent = 0.35;
-            else if (areaSetting == 6) areaPercent = 0.40;
-            else if (areaSetting == 7) areaPercent = 0.45;
-            else if (areaSetting == 8) areaPercent = 0.50;
+            CGPoint startTranslation = [panGestureRecognizer translationInView:self.view];
+            deadzoneStartingTranslation = across ? startTranslation.x : startTranslation.y;
 
-            int leftAction = [[NSUserDefaults standardUserDefaults] objectForKey:LeftSideGesture] ? INTFORVAL(LeftSideGesture) : 1;
-            int rightAction = [[NSUserDefaults standardUserDefaults] objectForKey:RightSideGesture] ? INTFORVAL(RightSideGesture) : 2;
-
-            if (startLocation.x <= activeWidth * areaPercent) {
-                controlType = leftAction; 
-            } else if (startLocation.x >= activeWidth * (1.0 - areaPercent)) {
-                controlType = rightAction;
-            } else {
-                controlType = 0;
-            }
-            
-            deadzoneStartingTranslation = [panGestureRecognizer translationInView:self.view].y;
-            
             if (controlType == 1) initialBrightness = [UIScreen mainScreen].brightness;
             else if (controlType == 2) initialVolume = [[AVAudioSession sharedInstance] outputVolume];
             else if (controlType == 3) initialSpeed = [ovcon currentPlaybackRate];
@@ -1513,8 +1505,9 @@ static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
             [playerbarcon didScrub:panGestureRecognizer];
         } else if (currentPanMode == 1 && controlType != 0) {
             CGPoint translation = [panGestureRecognizer translationInView:self.view];
-            CGFloat adjustedTranslation = translation.y - deadzoneStartingTranslation;
-            float delta = (-adjustedTranslation / self.view.bounds.size.height) * sensitivityFactor;
+            // How far toward more: up, or right when across.
+            CGFloat moved = across ? translation.x - deadzoneStartingTranslation : deadzoneStartingTranslation - translation.y;
+            float delta = (moved / span) * sensitivityFactor;
             
             NSString *symbolName = nil;
             NSString *percentString = nil;
@@ -1554,7 +1547,7 @@ static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
                 percentString = [NSString stringWithFormat:@" %d%%", (int)(newVolume * 100)];
             } else if (controlType == 3) {
                 float speedSensitivity = 8.0; 
-                float speedDelta = (-adjustedTranslation / self.view.bounds.size.height) * speedSensitivity;
+                float speedDelta = (moved / span) * speedSensitivity;
                 float rawSpeed = initialSpeed + speedDelta;
                 float clampedSpeed = fmaxf(fminf(rawSpeed, 10.0), 0.25);
                 float steppedSpeed = roundf(clampedSpeed * 4.0) / 4.0;

@@ -414,6 +414,7 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMHeader(YMLOC(@"GESTURE_HEADER")),
             YMToggle(YMLOC(@"GESTURES"), YMLOC(@"GESTURES_DESC"), GestureControls),
             [YMToggle(YMLOC(@"GESTURE_TWO_FINGERS"), YMLOC(@"GESTURE_TWO_FINGERS_DESC"), GestureTwoFingers) visibleWhenBoolKey:GestureControls],
+            [YMToggle(YMLOC(@"GESTURE_HORIZONTAL"), YMLOC(@"GESTURE_HORIZONTAL_DESC"), GestureHorizontal) visibleWhenBoolKey:GestureControls],
             [YMPicker(YMLOC(@"GESTURE_AREA"), YMLOC(@"GESTURE_AREA_DESC"), GestureActivationArea, (@[@"10%", @"15%", @"20%", @"25%", @"30%", @"35%", @"40%", @"45%", @"50%"]), 1) visibleWhenBoolKey:GestureControls],
             [YMPicker(YMLOC(@"LEFT_SIDE_GESTURE"), nil, LeftSideGesture, (@[YMLOC(@"GESTURE_NONE"), YMLOC(@"GESTURE_BRIGHTNESS"), YMLOC(@"GESTURE_VOLUME"), YMLOC(@"GESTURE_SPEED")]), 1) visibleWhenBoolKey:GestureControls],
             [YMPicker(YMLOC(@"RIGHT_SIDE_GESTURE"), nil, RightSideGesture, (@[YMLOC(@"GESTURE_NONE"), YMLOC(@"GESTURE_BRIGHTNESS"), YMLOC(@"GESTURE_VOLUME"), YMLOC(@"GESTURE_SPEED")]), 2) visibleWhenBoolKey:GestureControls],

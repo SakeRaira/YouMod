@@ -1,6 +1,9 @@
 // All Codes are adapt from YTLite and uYouEnhanced + Some of my research
 #import "Headers.h"
 
+// (Up here: Logos declares every hook where the first %hook is.)
+@class ASWebAuthenticationSession, SFSafariViewController, WKWebView, WKNavigation;
+
 // AccessGroupID
 static NSString *accessGroupID() {
     NSDictionary *query = [NSDictionary dictionaryWithObjectsAndKeys:
@@ -97,7 +100,6 @@ static NSString *accessGroupID() {
 
 // Diagnostics for sign-in: the errors Google's sign-in code makes and the
 // pages it opens (host and path only).
-@class ASWebAuthenticationSession, SFSafariViewController, WKWebView, WKNavigation;
 
 static BOOL YMIsSignInErrorDomain(NSString *domain) {
     for (NSString *word in @[@"SSO", @"Sso", @"Auth", @"auth", @"GTM", @"HTTPStatus", @"Gaia", @"Folsom", @"SignIn"]) {

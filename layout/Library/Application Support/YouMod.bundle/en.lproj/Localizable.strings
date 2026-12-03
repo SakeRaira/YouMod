@@ -364,6 +364,8 @@
 "GESTURES_DESC" = "Swipe up or down on the left/right edges of the video screen to adjust brightness, volume, or playback speed.";
 "GESTURE_TWO_FINGERS" = "Two fingers only";
 "GESTURE_TWO_FINGERS_DESC" = "Brightness, volume and speed change only with a two-finger swipe. A one-finger swipe does what it does in YouTube (full screen, mini player).";
+"GESTURE_HORIZONTAL" = "Horizontal swipes";
+"GESTURE_HORIZONTAL_DESC" = "Swipe left or right instead of up or down (right to raise). The side a swipe starts on still picks what it adjusts; a wider activation area leaves more room. Up and down swipes do what they do in YouTube.";
 "GESTURE_AREA" = "Gesture activation area";
 "GESTURE_AREA_DESC" = "Adjust the area on the edges where gestures are active. (Setting to 50% splits the screen in half with no dead zone in the middle.)";
 "LEFT_SIDE_GESTURE" = "Left side swipe gesture";

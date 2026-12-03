@@ -364,6 +364,7 @@
 #define GestureHUDSize @"YouModGestureHUDSize"
 #define GestureHUDPosition @"YouModGestureHUDPosition"
 #define GestureTwoFingers @"YouModGestureTwoFingers"
+#define GestureHorizontal @"YouModGestureHorizontal"
 #define DisablesDoubleTap @"YouModDisablesDoubleTap"
 #define DisablesLongHold @"YouModDisablesLongHold"
 #define AutoExitFullScreen @"YouModAutoExitFullScreen"
