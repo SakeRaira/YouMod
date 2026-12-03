@@ -379,7 +379,6 @@
 #define HideFullAction @"YouModHideFullScreenAction"
 #define HideFullvidTitle @"YouModHideFullscreenVideoTitle"
 #define StopAutoplayVideo @"YouModStopAutoplayVideo"
-#define DisableAutoResume @"YouModDisableAutoResume"
 #define LiveResume @"YouModLiveResume"
 #define LiveResumeConfirm @"YouModLiveResumeConfirm"
 #define LivePiPSkip @"YouModLivePiPSkip"
@@ -785,6 +784,7 @@ extern void YMPresentTabOrder(id presenter);
 // Implemented in YouModSettings.x next to the Manage Tabs screen; consumed by Tabbar.x.
 extern NSArray *YMDefaultTabOrder(void);
 extern void YouModShowPill(NSString *message, BOOL success);
+extern void YouModShowAskPill(NSString *message, NSString *symbol, NSTimeInterval duration, void (^action)(void));
 // Copies the node trees of the last feed videos to the clipboard (FeedLayout.x).
 extern void YMFeedLayoutCopy(void);
 // Copies what the related-video filter read and decided (RelatedFilter.x).

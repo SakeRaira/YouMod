@@ -403,7 +403,6 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"FORCE_MINIPLAYER"), YMLOC(@"FORCE_MINIPLAYER_DESC"), ForceMiniPlayer),
             YMToggle(YMLOC(@"HIDE_CONTENT_WARNING"), YMLOC(@"HIDE_CONTENT_WARNING_DESC"), HideContentWarning),
             YMToggle(YMLOC(@"STOP_AUTOPLAY_VIDEO"), YMLOC(@"STOP_AUTOPLAY_VIDEO_DESC"), StopAutoplayVideo),
-            YMToggle(YMLOC(@"DISABLE_AUTO_RESUME"), YMLOC(@"DISABLE_AUTO_RESUME_DESC"), DisableAutoResume),
             YMToggle(YMLOC(@"LIVE_RESUME"), YMLOC(@"LIVE_RESUME_DESC"), LiveResume),
             [YMToggle(YMLOC(@"LIVE_RESUME_CONFIRM"), YMLOC(@"LIVE_RESUME_CONFIRM_DESC"), LiveResumeConfirm) visibleWhenBoolKey:LiveResume],
             YMToggle(YMLOC(@"LIVE_PIP_SKIP"), YMLOC(@"LIVE_PIP_SKIP_DESC"), LivePiPSkip),

@@ -414,8 +414,6 @@
 "HIDE_FULL_VID_TITLE_DESC" = "Hide the video title displayed at the top left in fullscreen mode.";
 "STOP_AUTOPLAY_VIDEO" = "Disable autoplay";
 "STOP_AUTOPLAY_VIDEO_DESC" = "Prevent the video in playing automatically when opening the video.";
-"DISABLE_AUTO_RESUME" = "Don't resume when returning";
-"DISABLE_AUTO_RESUME_DESC" = "When you come back to YouTube, it starts again the video that was playing when you left, even one you paused from the lock screen. This turns that off. Applies after restarting YouTube.";
 "LIVE_RESUME" = "Resume live streams where you left off";
 "LIVE_RESUME_DESC" = "When you come back to a live stream that can be rewound, play from where you were watching instead of the live edge.";
 "LIVE_RESUME_CONFIRM" = "Ask before resuming";
@@ -692,7 +690,8 @@
 "FLOATING_KEYBOARD" = "Floating keyboard";
 "FLOATING_KEYBOARD_DESC" = "Force-enables the floating keyboard. Useful for iPhones with iPad style spoofing.\nNote: Works ONLY when iPad style is selected.";
 "AUTO_OPEN_LINK" = "Auto-check clipboard";
-"AUTO_OPEN_LINK_DESC" = "Check clipboard for YouTube-related links each time the app is opened.\nFor proper functionality, go to iOS Settings → YouTube → Paste from other apps and select 'Allow'";
+"AUTO_OPEN_LINK_DESC" = "Check clipboard for YouTube-related links each time the app is opened, and ask with a notification whether to play the video (once for each link).\nFor proper functionality, go to iOS Settings → YouTube → Paste from other apps and select 'Allow'";
+"CLIPBOARD_PLAY_ASK" = "Play the video from the clipboard?";
 
 
 "SB_ENABLE" = "Enable SponsorBlock";

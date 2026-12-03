@@ -1,24 +1,23 @@
 #import "Headers.h"
 
 // Picture in picture on the first trip home after the mini player is expanded.
-// When the player moves (mini player <-> watch page), YouTube's rendering view
-// makes a new display layer, and YouTube takes picture in picture's content
-// away from AVKit (MLPIPControllerImpl deactivatePiPController sets AVKit's
-// content source to nil). It gives AVKit a new one only the next time it
-// decides about picture in picture (YTPlayerPIPController
-// maybeTogglePictureInPicture): when playback changes state, or as the app
-// resigns active. That last one comes too late, iOS has decided by then, so
-// the first trip home doesn't start picture in picture; the second one does,
-// the content being back by then. So YouTube is asked to decide again soon
-// after the layer is recreated, as it would on its own when playback changes
-// state (it still checks everything it normally does).
+// YouPiP's "Disable PiP for mini player" answers AVKit's "is picture in
+// picture possible" with NO while the player is the mini player. AVKit works
+// out what to do from that answer when playback tells it something new, and
+// keeps the result until the next time. With HLS (AVPlayer) that is all the
+// time, AVKit watching the player itself. With YouTube's own player (a sample
+// buffer display layer) it is only when YouTube calls invalidatePlaybackState
+// (play, pause, seeks) and when the app comes back to the foreground. Tapping
+// the mini player is one of those, so AVKit last worked things out while the
+// answer was still NO, and the first trip home doesn't start picture in
+// picture; coming back has AVKit work them out again, so the second one does.
+// So once the player has left the mini player, AVKit is told to work them out
+// again, as a playback change would, and automatic start is armed again.
 
 @interface YTPlayerPIPController : NSObject
-- (void)maybeTogglePictureInPicture;
 @end
 
 @interface MLPIPControllerImpl : NSObject
-- (BOOL)contentSourceNeedsRefresh;
 @end
 
 @interface YTPlayerStatus : NSObject
@@ -41,17 +40,17 @@ static NSString *YMPiPState(AVPictureInPictureController *pip) {
         pip.canStartPictureInPictureAutomaticallyFromInline, pip.isPictureInPicturePossible, pip.isPictureInPictureActive];
 }
 
-// Has YouTube decide again if AVKit's content is still gone or stale.
-static void YMPiPDecideAgain(MLPIPControllerImpl *impl, NSString *why) {
-    AVPictureInPictureController *pip = YMPiPIvar(impl, "_pictureInPictureController");
-    if (!pip || pip.isPictureInPictureActive) return;
-    BOOL stale = [impl respondsToSelector:@selector(contentSourceNeedsRefresh)] && [impl contentSourceNeedsRefresh];
-    if (pip.contentSource && !stale) return;
-    for (YTPlayerPIPController *controller in sYMPlayerPiPControllers.allObjects) {
-        if (YMPiPIvar(controller, "_pipController") != impl || ![controller respondsToSelector:@selector(maybeTogglePictureInPicture)]) continue;
-        [controller maybeTogglePictureInPicture];
-        YMDiagLog(@"PiP decided again (%@): %@", why, YMPiPState(pip));
+// Has AVKit work out again whether picture in picture can start, and arms
+// automatic start again if YouTube (or YouPiP's PiP button mode) has it on.
+static void YMPiPRefreshAVKit(AVPictureInPictureController *pip, NSString *why) {
+    if (![pip isKindOfClass:AVPictureInPictureController.class] || pip.isPictureInPictureActive) return;
+    NSString *before = YMDiagIsArmed() ? YMPiPState(pip) : nil;
+    [pip invalidatePlaybackState];
+    if (pip.canStartPictureInPictureAutomaticallyFromInline) {
+        pip.canStartPictureInPictureAutomaticallyFromInline = NO;
+        pip.canStartPictureInPictureAutomaticallyFromInline = YES;
     }
+    if (before) YMDiagLog(@"PiP AVKit refreshed (%@): %@ -> %@", why, before, YMPiPState(pip));
 }
 
 %hook YTPlayerPIPController
@@ -69,17 +68,6 @@ static void YMPiPDecideAgain(MLPIPControllerImpl *impl, NSString *why) {
 %end
 
 %hook MLPIPControllerImpl
-- (void)renderingViewWillRecreateDisplayLayer {
-    %orig;
-    YMDiagLog(@"PiP new display layer: %@", YMPiPState(YMPiPIvar(self, "_pictureInPictureController")));
-    __weak MLPIPControllerImpl *weakSelf = self;
-    for (NSNumber *delay in @[@0.3, @1.0]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            MLPIPControllerImpl *impl = weakSelf;
-            if (impl) YMPiPDecideAgain(impl, [NSString stringWithFormat:@"%@s after the new layer", delay]);
-        });
-    }
-}
 - (void)pictureInPictureControllerWillStartPictureInPicture:(AVPictureInPictureController *)controller {
     YMDiagLog(@"PiP will start");
     %orig;
@@ -103,17 +91,6 @@ static void YMPiPDecideAgain(MLPIPControllerImpl *impl, NSString *why) {
 }
 %end
 
-// YouPiP's "Disable PiP for mini player" answers AVKit's "is picture in
-// picture possible" from the player status, and AVKit keeps the answer until
-// something it watches changes. If it asked while the player was still the
-// mini player, the answer is wrong once it isn't, so it is told to ask again.
-static void YMPiPAskAVKitAgain(AVPictureInPictureController *pip) {
-    id adapter = YMPiPIvar(pip, "_platformAdapter");
-    if (!adapter) return;
-    [adapter willChangeValueForKey:@"systemPictureInPicturePossible"];
-    [adapter didChangeValueForKey:@"systemPictureInPicturePossible"];
-}
-
 %hook YTSingleVideoController
 - (void)playerStatusDidChange:(YTPlayerStatus *)status {
     %orig;
@@ -121,17 +98,19 @@ static void YMPiPAskAVKitAgain(AVPictureInPictureController *pip) {
     if (miniPlayer == sYMLastMiniPlayer) return;
     sYMLastMiniPlayer = miniPlayer;
     YMDiagLog(@"PiP player %@ the mini player", miniPlayer ? @"became" : @"left");
-    // Once the move has settled: the content back if it is gone, and AVKit's
-    // answer fresh.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        for (YTPlayerPIPController *controller in sYMPlayerPiPControllers.allObjects) {
-            MLPIPControllerImpl *impl = YMPiPIvar(controller, "_pipController");
-            if (![impl isKindOfClass:%c(MLPIPControllerImpl)]) continue;
-            YMPiPDecideAgain(impl, miniPlayer ? @"into the mini player" : @"out of the mini player");
-            AVPictureInPictureController *pip = YMPiPIvar(impl, "_pictureInPictureController");
-            if ([NSUserDefaults.standardUserDefaults boolForKey:@"NoMiniPlayerPiPKey"]) YMPiPAskAVKitAgain(pip);
-        }
-    });
+    if (miniPlayer || ![NSUserDefaults.standardUserDefaults boolForKey:@"NoMiniPlayerPiPKey"]) return;
+    // YouPiP takes the new status in this same call (its hook may come after
+    // this one), so on the next turn of the run loop its answer is YES again;
+    // once more when the move has settled.
+    for (NSNumber *delay in @[@0.0, @0.4]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (sYMLastMiniPlayer != 0) return;
+            for (YTPlayerPIPController *controller in sYMPlayerPiPControllers.allObjects) {
+                YMPiPRefreshAVKit(YMPiPIvar(YMPiPIvar(controller, "_pipController"), "_pictureInPictureController"),
+                    [NSString stringWithFormat:@"%@s out of the mini player", delay]);
+            }
+        });
+    }
 }
 %end
 

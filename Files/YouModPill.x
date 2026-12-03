@@ -576,3 +576,12 @@ void YouModShowPill(NSString *message, BOOL success) {
     }
 }
 
+// The same pill asking a question: its button, showing the given symbol, does
+// the action; left alone or swiped away, nothing happens.
+void YouModShowAskPill(NSString *message, NSString *symbol, NSTimeInterval duration, void (^action)(void)) {
+    YouModPillView *view = [YouModPillView showInView:sbGetNotificationParent() message:message buttonTitle:nil action:action duration:duration];
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium];
+    UIImage *icon = [UIImage systemImageNamed:symbol withConfiguration:config];
+    if (icon) [view.actionButton setImage:icon forState:UIControlStateNormal];
+}
+

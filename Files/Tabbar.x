@@ -238,6 +238,15 @@ static void YMApplyTabLayout(YTIPivotBarRenderer *renderer) {
 
 static NSString *gLastOpenedVideoID = nil;
 
+static void YMOpenVideoID(NSString *videoID) {
+    NSURL *targetURL = [NSURL URLWithString:[NSString stringWithFormat:@"youtube://%@", videoID]];
+    if (![[UIApplication sharedApplication] canOpenURL:targetURL]) return;
+    [[UIApplication sharedApplication] openURL:targetURL options:@{} completionHandler:nil];
+}
+
+// isRuntime: asked for from the first tab's menu, so the video opens. Otherwise
+// (the app became active with "Auto-check clipboard" on) a pill asks first,
+// once for each video copied.
 static void YMOpenLinkFromClipboard(UIViewController *presentingVC, BOOL isRuntime) {
     UIPasteboard *pasteboard = [UIPasteboard generalPasteboard];
     if (![pasteboard hasStrings]) return;
@@ -245,14 +254,17 @@ static void YMOpenLinkFromClipboard(UIViewController *presentingVC, BOOL isRunti
     NSString *rawString = [pasteboard.string stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *videoID = [YMHelpers extractYouTubeVideoID:rawString];
     if (!videoID || videoID.length == 0) return;
-    else if (gLastOpenedVideoID && [gLastOpenedVideoID isEqualToString:videoID] && IS_ENABLED(AutoOpenLink) && !isRuntime) return;
+    if (!isRuntime && [gLastOpenedVideoID isEqualToString:videoID]) return;
+    gLastOpenedVideoID = [videoID copy];
 
-    NSString *schemeURLString = [NSString stringWithFormat:@"youtube://%@", videoID];
-    NSURL *targetURL = [NSURL URLWithString:schemeURLString];
-    if ([[UIApplication sharedApplication] canOpenURL:targetURL]) {
-        gLastOpenedVideoID = [videoID copy];
-        [[UIApplication sharedApplication] openURL:targetURL options:@{} completionHandler:nil];
+    if (isRuntime) {
+        YMOpenVideoID(videoID);
+        return;
     }
+    NSString *message = [[YMHelpers bundle] localizedStringForKey:@"CLIPBOARD_PLAY_ASK" value:@"Play the video from the clipboard?" table:nil];
+    YouModShowAskPill(message, @"play.fill", 8.0, ^{
+        YMOpenVideoID(videoID);
+    });
 }
 
 // Hide Tab Labels + long-press on the first tab to open Manage Tabs
@@ -441,8 +453,11 @@ static BOOL isTabSelected = NO;
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     %orig;
     if (IS_ENABLED(AutoOpenLink)) {
-        UIViewController *topVC = [YMHelpers topViewController:nil];
-        YMOpenLinkFromClipboard(topVC, NO);
+        // A moment later, so the pill doesn't come up under the launch.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+            YMOpenLinkFromClipboard([YMHelpers topViewController:nil], NO);
+        });
     }
 }
 %end

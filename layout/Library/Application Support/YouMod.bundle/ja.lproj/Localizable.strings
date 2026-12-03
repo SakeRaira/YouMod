@@ -414,8 +414,6 @@
 "HIDE_FULL_VID_TITLE_DESC" = "全画面表示のときに左上に表示される動画タイトルを非表示にします。";
 "STOP_AUTOPLAY_VIDEO" = "自動再生をオフ";
 "STOP_AUTOPLAY_VIDEO_DESC" = "動画を開いたときに、自動で再生が始まらないようにします。";
-"DISABLE_AUTO_RESUME" = "アプリに戻ったときに再開しない";
-"DISABLE_AUTO_RESUME_DESC" = "YouTubeに戻ったとき、離れる前に再生していた動画が自動で再開されないようにします（ロック画面などで一時停止していても再開されることがあります）。YouTubeの再起動後に反映されます。";
 "LIVE_RESUME" = "ライブを前回の位置から再開";
 "LIVE_RESUME_DESC" = "巻き戻して見られるライブに戻ったとき、最新の位置ではなく、前回見ていた位置から再生します。";
 "LIVE_RESUME_CONFIRM" = "再開する前に確認する";
@@ -692,7 +690,8 @@
 "FLOATING_KEYBOARD" = "フローティングキーボード";
 "FLOATING_KEYBOARD_DESC" = "フローティングキーボードを強制的に有効にします。iPadスタイルに偽装したiPhoneで便利です。\n注: iPadスタイルを選んでいるときのみ動作します。";
 "AUTO_OPEN_LINK" = "クリップボードを自動チェック";
-"AUTO_OPEN_LINK_DESC" = "アプリを開くたびに、クリップボードにYouTubeのリンクがないか確認します。\n正しく動作させるには、iOSの設定 → YouTube → 他のアプリからペースト で「許可」を選んでください。";
+"AUTO_OPEN_LINK_DESC" = "アプリを開くたびに、クリップボードにYouTubeのリンクがないか確認し、その動画を再生するか通知で聞きます（同じリンクでは1回だけ）。\n正しく動作させるには、iOSの設定 → YouTube → 他のアプリからペースト で「許可」を選んでください。";
+"CLIPBOARD_PLAY_ASK" = "クリップボードの動画を再生しますか？";
 
 
 "SB_ENABLE" = "SponsorBlockを有効化";
