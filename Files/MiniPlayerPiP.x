@@ -3,27 +3,29 @@
 
 // Picture in picture on the first trip home after the mini player is expanded.
 // YouPiP's "Disable PiP for mini player" answers AVKit's "is picture in
-// picture possible" with NO while the player is the mini player. AVKit works
-// out what to do from that answer when playback tells it something new, and
-// keeps the result until the next time. With HLS (AVPlayer) that is all the
-// time, AVKit watching the player itself. With YouTube's own player (a sample
-// buffer display layer) it is only when YouTube calls invalidatePlaybackState
-// (play, pause, seeks) and when the app comes back to the foreground. Tapping
-// the mini player is one of those, so AVKit last worked things out while the
-// answer was still NO, and the first trip home doesn't start picture in
-// picture; coming back has AVKit work them out again, so the second one does.
+// picture possible" with NO while the player is the mini player. With
+// YouTube's own player (a sample buffer display layer, not HLS's AVPlayer)
+// AVKit's setup for starting automatically goes stale on the way out of the
+// mini player: AVKit still says content, automatic start and possible, yet
+// the first trip home doesn't start picture in picture; coming back to the app
+// has AVKit set up again, so the second one does.
 //
-// So AVKit is told to work them out again, as a playback change would, and
-// automatic start is armed again. What it works out takes a moment to reach
-// the system, and the player only stops being the mini player once the expand
-// animation is over (about a second after the tap), so this is done as the
-// expand begins: YouPiP's flag is cleared then (YouPiP sets it again itself
-// from the next player status), giving the system the whole animation.
+// Turning automatic start off and on again sets it up again (with AVKit told
+// to work things out again, as a playback change would). Done only as the
+// player status leaves the mini player, that is about a second after the tap;
+// done only as the expand begins, what happens at its end leaves the setup
+// stale again. So it is done as the expand begins, YouPiP's flag being cleared
+// then (YouPiP sets it again itself from the next player status), and again
+// once the player has settled: a moment after the last of the player moving,
+// the expand finishing and the status leaving the mini player.
 
 @interface YTPlayerPIPController : NSObject
 @end
 
 @interface MLPIPControllerImpl : NSObject
+@end
+
+@interface MLHAMSBDLSampleBufferRenderingView : UIView
 @end
 
 @interface YTPlayerStatus : NSObject
@@ -38,9 +40,10 @@ static int sYMLastMiniPlayer = -1;
 // says it's over (or it went back).
 static BOOL sYMExpanding;
 static NSUInteger sYMExpandCount;
-// AVKit could start picture in picture once told to work things out again as
-// the expand began.
-static BOOL sYMPossibleAsExpandBegan;
+// Until then, the player moving or the expand finishing has AVKit set up again.
+static CFTimeInterval sYMSettleUntil;
+static NSUInteger sYMRearmCount;
+static CFTimeInterval sYMLastRearm;
 
 static BOOL YMNoMiniPlayerPiP(void) {
     return [NSUserDefaults.standardUserDefaults boolForKey:@"NoMiniPlayerPiPKey"];
@@ -68,9 +71,22 @@ static NSString *YMPiPState(AVPictureInPictureController *pip) {
         pip.canStartPictureInPictureAutomaticallyFromInline, pip.isPictureInPicturePossible, pip.isPictureInPictureActive];
 }
 
+// Where YouTube's video view sits (for the diagnostics).
+static NSString *YMPiPPlayerChain(void) {
+    if (!YMDiagIsArmed()) return nil;
+    for (YTPlayerPIPController *controller in sYMPlayerPiPControllers.allObjects) {
+        UIView *view = YMPiPIvar(YMPiPIvar(controller, "_pipController"), "_HAMPlayerView");
+        if (![view isKindOfClass:UIView.class]) continue;
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        for (UIView *v = view.superview; v && names.count < 6; v = v.superview) [names addObject:NSStringFromClass(v.class)];
+        return [NSString stringWithFormat:@"in %@%@", [names componentsJoinedByString:@" < "], view.window ? @"" : @" (no window)"];
+    }
+    return @"no video view";
+}
+
 // Has AVKit work out again whether picture in picture can start. rearm: also
-// arms automatic start again if YouTube (or YouPiP's PiP button mode) has it
-// on; it is off for a moment while that reaches the system.
+// sets automatic start up again if YouTube (or YouPiP's PiP button mode) has
+// it on.
 static void YMPiPRefreshAVKit(AVPictureInPictureController *pip, BOOL rearm, NSString *why) {
     if (![pip isKindOfClass:AVPictureInPictureController.class] || pip.isPictureInPictureActive) return;
     NSString *before = YMDiagIsArmed() ? YMPiPState(pip) : nil;
@@ -78,27 +94,53 @@ static void YMPiPRefreshAVKit(AVPictureInPictureController *pip, BOOL rearm, NSS
     if (rearm && pip.canStartPictureInPictureAutomaticallyFromInline) {
         pip.canStartPictureInPictureAutomaticallyFromInline = NO;
         pip.canStartPictureInPictureAutomaticallyFromInline = YES;
+        sYMLastRearm = CACurrentMediaTime();
     }
     if (before) YMDiagLog(@"PiP AVKit refreshed (%@%@): %@ -> %@", why, rearm ? @", rearmed" : @"", before, YMPiPState(pip));
 }
 
-// Returns whether picture in picture can start now.
-static BOOL YMPiPRefreshAll(BOOL rearm, NSString *why) {
-    BOOL possible = NO;
+static void YMPiPRefreshAll(BOOL rearm, NSString *why) {
     for (YTPlayerPIPController *controller in sYMPlayerPiPControllers.allObjects) {
-        AVPictureInPictureController *pip = YMPiPIvar(YMPiPIvar(controller, "_pipController"), "_pictureInPictureController");
-        YMPiPRefreshAVKit(pip, rearm, why);
-        if ([pip isKindOfClass:AVPictureInPictureController.class] && pip.isPictureInPicturePossible) possible = YES;
+        YMPiPRefreshAVKit(YMPiPIvar(YMPiPIvar(controller, "_pipController"), "_pictureInPictureController"), rearm, why);
     }
-    return possible;
+}
+
+// Sets AVKit up again a moment after the last of a burst of changes (the
+// player moving, the expand finishing and the status changing come together).
+static void YMPiPRearmSoon(NSString *why) {
+    NSUInteger rearm = ++sYMRearmCount;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (rearm != sYMRearmCount) return;
+        if (sYMLastMiniPlayer == 1 && !sYMExpanding) return; // back in the mini player
+        if (sYMExpanding) YMSetYouPiPDisabled(NO);
+        YMPiPRefreshAll(YES, why);
+    });
+}
+
+static void YMPiPSettleFor(CFTimeInterval seconds) {
+    sYMSettleUntil = MAX(sYMSettleUntil, CACurrentMediaTime() + seconds);
+}
+
+static void YMPiPStopSettling(void) {
+    sYMSettleUntil = 0;
+    sYMRearmCount++; // drops a pending one
+}
+
+// Something that can leave AVKit's setup stale, while the player settles.
+static void YMPiPPlayerChanged(NSString *what) {
+    if (CACurrentMediaTime() >= sYMSettleUntil) return;
+    YMDiagLog(@"PiP %@: %@", what, YMPiPPlayerChain());
+    YMPiPRearmSoon(what);
 }
 
 // An expand that went back to the mini player: its rule again.
 static void YMPiPExpandWentBack(NSString *why) {
     sYMExpanding = NO;
+    YMPiPStopSettling();
     if (sYMLastMiniPlayer != 1) return;
+    YMDiagLog(@"PiP expand went back (%@)", why);
     YMSetYouPiPDisabled(YES);
-    YMPiPRefreshAll(NO, why);
+    YMPiPRefreshAll(YES, why);
 }
 
 %hook YTPlayerPIPController
@@ -145,24 +187,48 @@ static void YMPiPExpandWentBack(NSString *why) {
     %orig;
     if (sYMLastMiniPlayer != 1 || !YMNoMiniPlayerPiP()) return;
     sYMExpanding = YES;
-    sYMPossibleAsExpandBegan = NO;
     NSUInteger expand = ++sYMExpandCount;
-    YMDiagLog(@"PiP expanding the mini player (YouPiP's flag %@)", YMYouPiPDisabledFlag() ? @"found" : @"not found");
+    YMPiPSettleFor(3.0);
+    YMDiagLog(@"PiP expanding the mini player (YouPiP's flag %@): %@", YMYouPiPDisabledFlag() ? @"found" : @"not found", YMPiPPlayerChain());
     YMSetYouPiPDisabled(NO);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!sYMExpanding || expand != sYMExpandCount) return;
-        YMSetYouPiPDisabled(NO);
-        sYMPossibleAsExpandBegan = YMPiPRefreshAll(YES, @"expand began");
-    });
+    YMPiPRearmSoon(@"expand began");
     // The expand ends in a player status within about a second; none by now
     // means it went back.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (sYMExpanding && expand == sYMExpandCount) YMPiPExpandWentBack(@"expand didn't finish");
     });
 }
+- (void)didExpandWatchFlowWithGestureType:(int)gestureType {
+    %orig;
+    YMPiPPlayerChanged(@"expand finished");
+}
 - (void)willCollapseWatchFlowWithAnimationStyle:(NSInteger)style {
     %orig;
     if (sYMExpanding) YMPiPExpandWentBack(@"collapsing");
+    else YMPiPStopSettling();
+}
+%end
+
+// The player moving between the mini player and the watch page.
+%hook YTPlayerView
+- (void)didMoveToSuperview {
+    %orig;
+    YMPiPPlayerChanged(@"player view moved");
+}
+- (void)didMoveToWindow {
+    %orig;
+    YMPiPPlayerChanged(@"player view changed window");
+}
+%end
+
+%hook MLHAMSBDLSampleBufferRenderingView
+- (void)didMoveToSuperview {
+    %orig;
+    YMPiPPlayerChanged(@"video view moved");
+}
+- (void)didMoveToWindow {
+    %orig;
+    YMPiPPlayerChanged(@"video view changed window");
 }
 %end
 
@@ -170,27 +236,27 @@ static void YMPiPExpandWentBack(NSString *why) {
 - (void)playerStatusDidChange:(YTPlayerStatus *)status {
     %orig;
     int miniPlayer = [status respondsToSelector:@selector(visibility)] && status.visibility == 1;
-    // Another mini player status while expanding: YouPiP (whose hook may come
-    // after this one) has just set its flag again.
+    // Another mini player status while expanding: YouPiP sets its flag again,
+    // in %orig or after this hook, depending on which was installed first.
     if (miniPlayer && sYMExpanding) {
+        YMSetYouPiPDisabled(NO);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (sYMExpanding) YMSetYouPiPDisabled(NO);
         });
     }
     if (miniPlayer == sYMLastMiniPlayer) return;
     sYMLastMiniPlayer = miniPlayer;
-    YMDiagLog(@"PiP player %@ the mini player", miniPlayer ? @"became" : @"left");
-    BOOL armedAsExpandBegan = sYMExpanding && sYMPossibleAsExpandBegan;
+    YMDiagLog(@"PiP player %@ the mini player: %@", miniPlayer ? @"became" : @"left", YMPiPPlayerChain());
     sYMExpanding = NO;
-    if (miniPlayer || !YMNoMiniPlayerPiP()) return;
-    // YouPiP takes the new status in this same call, so on the next turn of
-    // the run loop its answer is YES. If automatic start was armed as the
-    // expand began, it isn't switched off and on again now (it would be off
-    // for a moment, just when the user may be leaving).
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (sYMLastMiniPlayer != 0) return;
-        YMPiPRefreshAll(!armedAsExpandBegan, @"out of the mini player");
-    });
+    if (miniPlayer) {
+        YMPiPStopSettling();
+        return;
+    }
+    if (!YMNoMiniPlayerPiP()) return;
+    // YouPiP clears its flag in this same call; AVKit is set up again a moment
+    // later, or after the player's last move if it comes after this.
+    YMPiPSettleFor(1.0);
+    YMPiPRearmSoon(@"out of the mini player");
 }
 %end
 
@@ -201,6 +267,9 @@ static void YMPiPExpandWentBack(NSString *why) {
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
         usingBlock:^(__unused NSNotification *note) {
         if (!YMDiagIsArmed()) return;
-        for (AVPictureInPictureController *pip in sYMAVKitPiPControllers.allObjects) YMDiagLog(@"PiP leaving the app: %@", YMPiPState(pip));
+        NSString *rearmed = sYMLastRearm ? [NSString stringWithFormat:@"rearmed %.2fs ago", CACurrentMediaTime() - sYMLastRearm] : @"never rearmed";
+        for (AVPictureInPictureController *pip in sYMAVKitPiPControllers.allObjects) {
+            YMDiagLog(@"PiP leaving the app: %@, %@, video %@", YMPiPState(pip), rearmed, YMPiPPlayerChain());
+        }
     }];
 }
