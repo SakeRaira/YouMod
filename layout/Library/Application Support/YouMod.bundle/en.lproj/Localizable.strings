@@ -365,11 +365,15 @@
 "GESTURE_TWO_FINGERS" = "Two fingers only";
 "GESTURE_TWO_FINGERS_DESC" = "Brightness, volume and speed change only with a two-finger swipe. A one-finger swipe does what it does in YouTube (full screen, mini player).";
 "GESTURE_HORIZONTAL" = "Horizontal swipes";
-"GESTURE_HORIZONTAL_DESC" = "Swipe left or right instead of up or down (right to raise). The side a swipe starts on still picks what it adjusts; a wider activation area leaves more room. Up and down swipes do what they do in YouTube.";
+"GESTURE_HORIZONTAL_DESC" = "Swipe left or right instead of up or down (right to raise). The top and bottom of the player pick what a swipe adjusts, and the activation area is measured from them. A drag on the seek bar while the controls show still seeks. Up and down swipes do what they do in YouTube.";
 "GESTURE_AREA" = "Gesture activation area";
-"GESTURE_AREA_DESC" = "Adjust the area on the edges where gestures are active. (Setting to 50% splits the screen in half with no dead zone in the middle.)";
+"GESTURE_AREA_DESC" = "Adjust the area on the edges where gestures are active: the left and right edges, or the top and bottom with horizontal swipes. (Setting to 50% splits the screen in half with no dead zone in the middle.)";
 "LEFT_SIDE_GESTURE" = "Left side swipe gesture";
 "RIGHT_SIDE_GESTURE" = "Right side swipe gesture";
+"TOP_SIDE_GESTURE" = "Top side swipe gesture";
+"BOTTOM_SIDE_GESTURE" = "Bottom side swipe gesture";
+"GESTURE_SENSITIVITY" = "Gesture sensitivity";
+"GESTURE_SENSITIVITY_DESC" = "How much brightness and volume change for the same swipe. Higher changes them faster.";
 "GESTURE_BRIGHTNESS" = "Brightness";
 "GESTURE_VOLUME" = "Volume";
 "GESTURE_SPEED" = "Playback speed";

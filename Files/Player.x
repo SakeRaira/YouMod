@@ -1354,9 +1354,23 @@ static NSString *YMToggleSpeedVideoID(YTPlayerViewController *player) {
 static int sYMPanMode;
 static int sYMPanControl;
 
-// What a swipe adjusts, from the side it starts on: 0 nothing (gestures off,
-// one finger with "Two fingers only", the middle or a side set to none),
-// 1 brightness, 2 volume, 3 speed.
+// Whether a point is on the seek bar while the controls show: a drag there
+// seeks, even inside the bottom area of "Horizontal swipes".
+static BOOL YMIsOnShownPlayerBar(YTPlayerViewController *player, CGPoint point) {
+    YTMainAppVideoPlayerOverlayView *overlay = [YouModPlayerGestures mainVideoOverlayForPlayer:player];
+    YTMainAppControlsOverlayView *controls = [overlay respondsToSelector:@selector(controlsOverlayView)] ? [overlay controlsOverlayView] : nil;
+    if (![controls respondsToSelector:@selector(isOverlayVisible)] || !controls.isOverlayVisible) return NO;
+    UIView *bar = overlay.playerBar;
+    if (!bar.window || bar.hidden || bar.alpha < 0.01) return NO;
+    // (Some room around it for a finger.)
+    CGRect frame = CGRectInset([bar convertRect:bar.bounds toView:player.view], 0, -12);
+    return CGRectContainsPoint(frame, point);
+}
+
+// What a swipe adjusts, from where it starts: 0 nothing (gestures off, one
+// finger with "Two fingers only", the middle, the seek bar or a side set to
+// none), 1 brightness, 2 volume, 3 speed. Up and down swipes: the left and
+// right edges. Left and right swipes ("Horizontal swipes"): the top and bottom.
 static int YMGestureControlType(YTPlayerViewController *player, UIPanGestureRecognizer *pan) {
     if (!IS_ENABLED(GestureControls)) return 0;
     // "Two fingers only": a one-finger swipe is left to YouTube (full screen,
@@ -1365,12 +1379,30 @@ static int YMGestureControlType(YTPlayerViewController *player, UIPanGestureReco
     static const float areas[] = {0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50};
     int areaSetting = INTFORVAL(GestureActivationArea);
     float area = areaSetting >= 0 && areaSetting < 9 ? areas[areaSetting] : 0.15;
-    CGFloat x = [pan locationInView:player.view].x;
-    CGFloat activeWidth = [YouModPlayerGestures remainingOverlayWidth:player fullWidth:player.view.bounds.size.width];
+    // Where the fingers came down (they have moved a little since).
+    CGPoint location = [pan locationInView:player.view];
+    CGPoint moved = [pan translationInView:player.view];
+    CGPoint start = CGPointMake(location.x - moved.x, location.y - moved.y);
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    if (x <= activeWidth * area) return [defaults objectForKey:LeftSideGesture] ? INTFORVAL(LeftSideGesture) : 1;
-    if (x >= activeWidth * (1.0 - area)) return [defaults objectForKey:RightSideGesture] ? INTFORVAL(RightSideGesture) : 2;
+    if (IS_ENABLED(GestureHorizontal)) {
+        if (YMIsOnShownPlayerBar(player, start)) return 0;
+        CGFloat height = player.view.bounds.size.height;
+        if (start.y <= height * area) return [defaults objectForKey:TopSideGesture] ? INTFORVAL(TopSideGesture) : 1;
+        if (start.y >= height * (1.0 - area)) return [defaults objectForKey:BottomSideGesture] ? INTFORVAL(BottomSideGesture) : 2;
+        return 0;
+    }
+    CGFloat activeWidth = [YouModPlayerGestures remainingOverlayWidth:player fullWidth:player.view.bounds.size.width];
+    if (start.x <= activeWidth * area) return [defaults objectForKey:LeftSideGesture] ? INTFORVAL(LeftSideGesture) : 1;
+    if (start.x >= activeWidth * (1.0 - area)) return [defaults objectForKey:RightSideGesture] ? INTFORVAL(RightSideGesture) : 2;
     return 0;
+}
+
+// "Gesture sensitivity" for brightness and volume: how much a swipe changes.
+static float YMGestureSensitivity(void) {
+    static const float factors[] = {0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSInteger index = [defaults objectForKey:GestureSensitivity] ? [defaults integerForKey:GestureSensitivity] : 2;
+    return index >= 0 && index < 6 ? factors[index] : 1.0;
 }
 
 %hook YTPlayerViewController
@@ -1463,6 +1495,7 @@ static int YMGestureControlType(YTPlayerViewController *player, UIPanGestureReco
         } else if (currentPanMode == 1) {
             CGFloat activeWidth = [YouModPlayerGestures remainingOverlayWidth:self fullWidth:self.view.bounds.size.width];
             controlType = sYMPanControl;
+            sensitivityFactor = YMGestureSensitivity();
             across = IS_ENABLED(GestureHorizontal);
             // Across, half the width: about the height in full screen, and
             // room to go both ways from where a swipe starts.
