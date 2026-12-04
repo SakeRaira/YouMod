@@ -18,10 +18,11 @@
 // element's strings are pulled out of its serialized bytes, the message
 // being the one at its place in a text message's template (else picked).
 //
-// A live stream's messages are kept with when they came, and shown when the
-// video reaches that moment: as they come at the live edge, later when the
-// stream was rewound or paused (going by when the frame on screen was sent
-// out, against how far behind that runs at the live edge).
+// A live stream's messages are kept with when they were sent (it's in their
+// ids), those said before the chat opened (handed over on opening) too, and
+// shown when the video reaches that moment: about as they come in at the live
+// edge, later when the stream was rewound or paused (going by when the frame
+// on screen was sent out, against how far behind that runs at the live edge).
 //
 // Every comment takes the same time to cross the video, so a long one moves
 // faster (as on Niconico); a lane is taken only when the comment can't catch
@@ -38,6 +39,9 @@
 @interface YCHLiveChatOverlayViewController : UIViewController
 @end
 
+@interface YTLiveChatViewController : UIViewController
+@end
+
 @interface YTSingleVideoController (YouModFlowingChat)
 - (double)maximumSeekableMediaTime;
 - (YTSingleVideoTime *)currentVideoTime;
@@ -52,6 +56,10 @@ static const NSTimeInterval kYMChatMaxWait = 2.5;
 // Live messages kept for going back to.
 static const NSTimeInterval kYMChatKeepFor = 30 * 60;
 static const NSUInteger kYMChatMaxKept = 5000;
+// How late live messages come in after being sent, until it's been seen.
+static const NSTimeInterval kYMChatLateGuess = 3.0;
+// A live message coming in this much after its moment was shown still goes.
+static const NSTimeInterval kYMChatLateGrace = 15.0;
 
 // The watch page's player (its view gets the comments).
 static __weak YTPlayerViewController *sYMChatPlayer;
@@ -210,6 +218,38 @@ static NSArray<NSArray<NSString *> *> *YMChatElementStrings(id element) {
     return strings;
 }
 
+#pragma mark - When a message was sent
+
+static NSData *YMChatBase64(NSString *text) {
+    if (!text.length) return nil;
+    NSMutableString *standard = [[text stringByReplacingOccurrencesOfString:@"%3D" withString:@"="] mutableCopy];
+    [standard replaceOccurrencesOfString:@"-" withString:@"+" options:0 range:NSMakeRange(0, standard.length)];
+    [standard replaceOccurrencesOfString:@"_" withString:@"/" options:0 range:NSMakeRange(0, standard.length)];
+    while (standard.length % 4) [standard appendString:@"="];
+    return [[NSData alloc] initWithBase64EncodedString:standard options:0];
+}
+
+// A chat message's id is base64 of a message whose first field is either
+// another id (as bytes or as base64 again) or, at the bottom, the time the
+// message was sent, in microseconds. 0 if it isn't that.
+static uint64_t YMChatIDTimeUsec(NSString *messageID) {
+    NSData *data = YMChatBase64(messageID);
+    for (int level = 0; data.length && level < 4; level++) {
+        const uint8_t *p = data.bytes, *end = p + data.length;
+        uint64_t key = 0, value = 0;
+        if (!YMPBVarint(&p, end, &key) || (key >> 3) != 1) return 0;
+        if ((key & 7) == 0) {
+            if (!YMPBVarint(&p, end, &value)) return 0;
+            // 2017 to 2049, in microseconds.
+            return value > 1500000000000000ULL && value < 2500000000000000ULL ? value : 0;
+        }
+        if ((key & 7) != 2 || !YMPBVarint(&p, end, &value) || value > (uint64_t)(end - p)) return 0;
+        NSString *text = YMPBText(p, (size_t)value);
+        data = (text ? YMChatBase64(text) : nil) ?: [NSData dataWithBytes:p length:(NSUInteger)value];
+    }
+    return 0;
+}
+
 // Not a message: ids, links, names of things, handles, times, colors.
 static BOOL YMChatIsNotMessage(NSString *text) {
     static NSRegularExpression *time, *color;
@@ -261,7 +301,7 @@ static NSString *YMChatElementPick(NSArray<NSArray<NSString *> *> *strings, NSSe
 
 // What came in, for the diagnostics.
 typedef struct {
-    NSUInteger actions, messages, shown, repeats, old, noText, unread;
+    NSUInteger actions, messages, shown, history, repeats, old, noText, unread;
 } YMChatCounts;
 
 // Diagnostics written since the chat last loaded.
@@ -327,7 +367,7 @@ static NSDictionary *YMChatReadMessage(id action) {
         if ([messageID isKindOfClass:NSString.class] && messageID.length) message[@"id"] = messageID;
         NSString *text = YMChatClean(YMChatText(YMChatField(renderer, @"message")));
         if (text) message[@"text"] = text;
-        uint64_t usec = YMChatTimestampUsec(renderer);
+        uint64_t usec = YMChatTimestampUsec(renderer) ?: YMChatIDTimeUsec(message[@"id"]);
         if (usec) message[@"usec"] = @(usec);
         return message;
     }
@@ -353,6 +393,8 @@ static NSDictionary *YMChatReadMessage(id action) {
     if ([messageID isKindOfClass:NSString.class] && messageID.length) {
         message[@"id"] = messageID;
         [known addObject:messageID];
+        uint64_t usec = YMChatIDTimeUsec(messageID);
+        if (usec) message[@"usec"] = @(usec);
     }
     if ([authorID isKindOfClass:NSString.class] && authorID.length) [known addObject:authorID];
 
@@ -432,10 +474,15 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
 @interface YMFlowingChatView : UIView
 @property (nonatomic, strong) NSMutableArray<YMChatComment *> *comments;
 @property (nonatomic, strong) NSMutableArray<YMChatComment *> *pending;
-// Live: @[text, @(when it came)], oldest first, and how far they're shown.
+// Live: @[text, @(when it was sent, epoch seconds)], oldest first, and up to
+// when (sent) they've been shown.
 @property (nonatomic, strong) NSMutableArray<NSArray *> *heard;
-@property (nonatomic, assign) CFAbsoluteTime shownUpTo;
+@property (nonatomic, assign) NSTimeInterval shownUpTo;
 @property (nonatomic, assign) double liveLag;          // the least the frame on screen ran behind
+@property (nonatomic, assign) double lastDelay;        // behind the live edge, last time looked
+// How long after being sent the latest messages came in, and the middle one.
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *lateness;
+@property (nonatomic, assign) double late;
 @property (nonatomic, strong) CADisplayLink *link;
 // The comments' own time: it stands still while the video is paused.
 @property (nonatomic, assign) CFTimeInterval clock;
@@ -445,8 +492,9 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
 @property (nonatomic, assign) CGSize laidOutSize;
 @property (nonatomic, copy) NSString *videoID;
 - (void)addComment:(NSString *)text;
-- (void)addLiveComment:(NSString *)text cameAt:(CFAbsoluteTime)time;
+- (void)addLiveComment:(NSString *)text sentAt:(NSTimeInterval)sent history:(BOOL)history;
 - (double)liveDelay;
+- (NSString *)timingReport;
 - (void)tick;
 - (void)clear;
 @end
@@ -471,6 +519,8 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
         _comments = [NSMutableArray array];
         _pending = [NSMutableArray array];
         _heard = [NSMutableArray array];
+        _lateness = [NSMutableArray array];
+        _late = kYMChatLateGuess;
         _liveLag = -1;
         _laidOutSize = frame.size;
     }
@@ -606,14 +656,28 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
     [self ymStartTicking];
 }
 
-- (void)addLiveComment:(NSString *)text cameAt:(CFAbsoluteTime)time {
-    [self.heard addObject:@[text, @(time)]];
-    while (self.heard.count > kYMChatMaxKept || (self.heard.count && time - [self.heard[0][1] doubleValue] > kYMChatKeepFor)) [self.heard removeObjectAtIndex:0];
+// A live message, kept in the order they were sent. history: one of those
+// said before the chat was opened (handed over all at once on opening).
+- (void)addLiveComment:(NSString *)text sentAt:(NSTimeInterval)sent history:(BOOL)history {
+    if (!history) {
+        // How late messages come in, from the recent ones (the middle one,
+        // so one held up doesn't count for much).
+        [self.lateness addObject:@(NSDate.date.timeIntervalSince1970 - sent)];
+        while (self.lateness.count > 40) [self.lateness removeObjectAtIndex:0];
+        NSArray<NSNumber *> *sorted = [self.lateness sortedArrayUsingSelector:@selector(compare:)];
+        self.late = MIN(MAX(sorted[sorted.count / 2].doubleValue, 0.0), 30.0);
+    }
+    [self.heard insertObject:@[text, @(sent)] atIndex:[self heardIndexAfter:sent]];
+    NSTimeInterval newest = [self.heard.lastObject[1] doubleValue];
+    while (self.heard.count > kYMChatMaxKept || (self.heard.count && newest - [self.heard[0][1] doubleValue] > kYMChatKeepFor)) [self.heard removeObjectAtIndex:0];
+    // Came in after its moment had been shown, with the video at that
+    // moment still (as at the live edge): it goes now.
+    if (!history && self.shownUpTo > 0 && sent <= self.shownUpTo && self.shownUpTo - sent < kYMChatLateGrace) [self queueText:text];
     [self ymStartTicking];
 }
 
-// The first live message that came after `time`.
-- (NSUInteger)heardIndexAfter:(CFAbsoluteTime)time {
+// The first live message sent after `time`.
+- (NSUInteger)heardIndexAfter:(NSTimeInterval)time {
     NSUInteger low = 0, high = self.heard.count;
     while (low < high) {
         NSUInteger middle = (low + high) / 2;
@@ -644,19 +708,48 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
     return MAX(0.0, behind - self.liveLag - tolerance);
 }
 
-// Live messages whose moment the video has reached go up.
+// What the live timing stands at (diagnostics).
+- (NSString *)timingReport {
+    YTSingleVideoController *video = sYMChatPlayer.activeVideo;
+    YTSingleVideoTime *frame = [video respondsToSelector:@selector(currentVideoTime)] ? [video currentVideoTime] : nil;
+    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+    double wall = [frame respondsToSelector:@selector(ingestionWallTime)] ? frame.ingestionWallTime : 0;
+    double edge = [video respondsToSelector:@selector(maximumSeekableMediaTime)] ? [video maximumSeekableMediaTime] : -1;
+    NSString *frameSent = wall > 1e9 ? [NSString stringWithFormat:@"%.1fs ago", now - wall] : [NSString stringWithFormat:@"unknown (%.1f)", wall];
+    double delay = [self liveDelay];
+    double oldest = self.heard.count ? now - [self.heard.firstObject[1] doubleValue] : 0;
+    double newest = self.heard.count ? now - [self.heard.lastObject[1] doubleValue] : 0;
+    return [NSString stringWithFormat:@"frame sent %@, at %.1fs, seekable to %.1fs; least lag %.1fs → %.1fs behind live; chat comes %.1fs late; shown up to %.1fs ago; %lu kept, sent %.0fs to %.0fs ago",
+        frameSent, frame ? (double)frame.time : -1.0, edge, self.liveLag, delay, self.late, self.shownUpTo > 0 ? now - self.shownUpTo : -1.0,
+        (unsigned long)self.heard.count, oldest, newest];
+}
+
+// Live messages whose moment the video has reached go up: those sent as long
+// before now as the video is behind the live edge, and as late as messages
+// come in (with the video at the live edge, about as they come in).
 - (void)showHeard {
     if (!self.heard.count) return;
-    CFAbsoluteTime target = CFAbsoluteTimeGetCurrent() - [self liveDelay];
-    if (target < self.shownUpTo - 1.0) {
+    double delay = [self liveDelay];
+    // How far the video moved along the stream since last time, other than
+    // by playing on (a pause counts as going back).
+    double back = delay - self.lastDelay, ahead = -back;
+    self.lastDelay = delay;
+    NSTimeInterval target = NSDate.date.timeIntervalSince1970 - delay - self.late;
+    if (self.shownUpTo <= 0) {
+        // Just started: the last moments.
+        self.shownUpTo = target - 3.0;
+    } else if (back > 5.0) {
         // Went back: what's on screen is from later.
         [self clearScreen];
         [self.pending removeAllObjects];
-        self.shownUpTo = target;
+        if (YMDiagIsArmed()) YMDiagLog(@"Chat went back %.0fs with the video: %@", back, [self timingReport]);
+        self.shownUpTo = MIN(self.shownUpTo, target);
         return;
+    } else if (ahead > 5.0) {
+        // Skipped ahead (back to the live edge, say): the last moments.
+        if (YMDiagIsArmed()) YMDiagLog(@"Chat went ahead %.0fs with the video: %@", ahead, [self timingReport]);
+        self.shownUpTo = MAX(self.shownUpTo, target - 3.0);
     }
-    // Came back to the live edge or skipped ahead: just the last moments.
-    if (target - self.shownUpTo > 3.0) self.shownUpTo = target - 3.0;
     for (NSUInteger i = [self heardIndexAfter:self.shownUpTo]; i < self.heard.count; i++) {
         NSArray *entry = self.heard[i];
         if ([entry[1] doubleValue] > target) break;
@@ -767,7 +860,10 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
     [self clearScreen];
     [self.pending removeAllObjects];
     [self.heard removeAllObjects];
+    [self.lateness removeAllObjects];
+    self.late = kYMChatLateGuess;
     self.shownUpTo = 0;
+    self.lastDelay = 0;
     self.liveLag = -1;
     [self ymStopTicking];
 }
@@ -827,8 +923,9 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
     NSMutableArray<NSDictionary *> *messages = [NSMutableArray array];
     YMChatCollect(actions, messages, &counts, 0);
     BOOL replay = [source respondsToSelector:@selector(chatReplayEnabled)] && [source chatReplayEnabled];
-    uint64_t nowUsec = (uint64_t)(NSDate.date.timeIntervalSince1970 * 1e6);
-    CFAbsoluteTime came = CFAbsoluteTimeGetCurrent();
+    NSTimeInterval came = NSDate.date.timeIntervalSince1970;
+    double historyFrom = 0, historyTo = 0;
+    NSUInteger historyKept = 0;
     NSString *why = nil;
     YMFlowingChatView *view = nil;
     if (!IS_ENABLED(FlowingChat)) why = @"switch off";
@@ -844,14 +941,7 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
                 continue;
             }
             [sYMChatSeenIDs addObject:messageID];
-            while (sYMChatSeenIDs.count > 500) [sYMChatSeenIDs removeObjectAtIndex:0];
-        }
-        // Old messages of a live chat: the first batch, or (with a time on
-        // them) sent too long ago, leaving room for the time between fetches.
-        uint64_t sent = [message[@"usec"] unsignedLongLongValue];
-        if (!replay && (history || (sent && nowUsec > sent && nowUsec - sent > 45 * 1000000ULL))) {
-            counts.old++;
-            continue;
+            while (sYMChatSeenIDs.count > kYMChatMaxKept) [sYMChatSeenIDs removeObjectAtIndex:0];
         }
         NSString *text = message[@"text"];
         if (!text.length) {
@@ -859,10 +949,34 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
             continue;
         }
         sYMChatLastText = text;
+        if (replay) {
+            if (!view) continue;
+            [view addComment:text];
+            counts.shown++;
+            continue;
+        }
+        // A live message goes by when it was sent: one said before the chat
+        // opened without that can't be placed.
+        uint64_t usec = [message[@"usec"] unsignedLongLongValue];
+        if (history && !usec) {
+            counts.old++;
+            continue;
+        }
         if (!view) continue;
-        if (replay) [view addComment:text];
-        else [view addLiveComment:text cameAt:came];
-        counts.shown++;
+        NSTimeInterval sent = usec ? usec / 1e6 : came - view.late;
+        [view addLiveComment:text sentAt:sent history:history];
+        if (!history) {
+            counts.shown++;
+            continue;
+        }
+        counts.history++;
+        historyKept++;
+        historyFrom = historyFrom ? MIN(historyFrom, sent) : sent;
+        historyTo = MAX(historyTo, sent);
+    }
+    if (historyKept && YMDiagIsArmed()) {
+        YMDiagLog(@"Chat said before opening: %lu kept, sent %.0fs to %.0fs ago · %@", (unsigned long)historyKept,
+            came - historyFrom, came - historyTo, [view timingReport]);
     }
 
     if (!YMDiagIsArmed()) return;
@@ -875,9 +989,9 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
         [names addObject:[NSString stringWithFormat:@"%p for %@", each, delegate ? NSStringFromClass([delegate class]) : @"nothing"]];
     }
     NSString *timing = @"";
-    if (view && !replay) timing = [NSString stringWithFormat:@" · %.1fs behind live (lag %.1fs), %lu kept", [view liveDelay], view.liveLag, (unsigned long)view.heard.count];
-    YMDiagLog(@"Chat %@: %lu actions, %lu messages, %lu shown, %lu seen twice, %lu old, %lu without text, %lu other · last “%@” · sources %@ · %@%@",
-        replay ? @"replay" : @"live", (unsigned long)counts.actions, (unsigned long)counts.messages, (unsigned long)counts.shown,
+    if (view && !replay) timing = [@" · " stringByAppendingString:[view timingReport]];
+    YMDiagLog(@"Chat %@: %lu actions, %lu messages, %lu new, %lu from before, %lu seen twice, %lu old without a time, %lu without text, %lu other · last “%@” · sources %@ · %@%@",
+        replay ? @"replay" : @"live", (unsigned long)counts.actions, (unsigned long)counts.messages, (unsigned long)counts.shown, (unsigned long)counts.history,
         (unsigned long)counts.repeats, (unsigned long)counts.old, (unsigned long)counts.noText, (unsigned long)counts.unread,
         YMChatOneLine(sYMChatLastText, 60), [names componentsJoinedByString:@", "], why ?: @"on the player", timing);
     counts = (YMChatCounts){0};
@@ -947,7 +1061,13 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
         sYMChatUnreadLogged = 0;
     });
     %orig;
-    YMDiagLog(@"Chat source %p loads (for %@)", self, [self respondsToSelector:@selector(delegate)] ? NSStringFromClass([[self delegate] class]) : @"?");
+    if (!YMDiagIsArmed()) return;
+    // What the chat is started with: to start a replay's chat without its
+    // panel being opened, it has to be had from somewhere else.
+    YMDiagLog(@"Chat source %p loads (for %@, %@) with %@: %@", self,
+        [self respondsToSelector:@selector(delegate)] ? NSStringFromClass([[self delegate] class]) : @"?",
+        [self respondsToSelector:@selector(chatReplayEnabled)] ? ([self chatReplayEnabled] ? @"replay" : @"live") : @"?",
+        model ? NSStringFromClass([model class]) : @"nothing", YMChatOneLine([model description], 1500));
 }
 - (void)unload {
     YMDiagLog(@"Chat source %p unloads", self);
@@ -963,6 +1083,18 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 - (void)clearChat {
     %orig;
     YMDiagLog(@"Chat under the player clears");
+}
+%end
+
+// The chat panel (diagnostics: whether a replay's chat starts only with it).
+%hook YTLiveChatViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    YMDiagLog(@"Chat panel shows");
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    YMDiagLog(@"Chat panel hides");
 }
 %end
 
