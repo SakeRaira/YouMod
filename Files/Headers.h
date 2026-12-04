@@ -387,7 +387,6 @@
 #define FlowingChatSize @"YouModFlowingChatSize" // percent of the automatic letter size
 #define FlowingChatOpacity @"YouModFlowingChatOpacity" // percent
 #define FlowingChatDuration @"YouModFlowingChatDuration" // seconds to cross the video
-#define FlowingChatShadow @"YouModFlowingChatShadow" // a shadow around the letters instead of an outline
 #define HideContentWarning @"YouModHideContentWarning"
 #define AutoFullScreen @"YouModAutoFullScreen"
 #define PortFull @"YouModPortraitFullscreen"

@@ -579,38 +579,25 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
 
 #pragma mark Drawing
 
-// White letters with a dark edge drawn under them, so where the letters'
-// strokes overlap the edge doesn't cross them; or, as set, with a shadow
-// straight under them (no offset), spreading out around them.
+// White letters with a black shadow straight under them (no offset), at full
+// strength, spreading out around them so they read on any picture.
 - (void)drawComment:(YMChatComment *)comment {
     CGFloat fontSize = [self commentFontSize];
     UIFont *font = [UIFont boldSystemFontOfSize:fontSize];
-    BOOL shadow = IS_ENABLED(FlowingChatShadow);
-    CGFloat edge = MAX(2.0, round(fontSize * 0.16));
     CGFloat blur = MAX(2.0, round(fontSize * 0.2));
     NSMutableDictionary *fill = [@{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor} mutableCopy];
     CGSize textSize = [comment.text sizeWithAttributes:fill];
-    if (shadow) {
-        NSShadow *drop = [[NSShadow alloc] init];
-        drop.shadowOffset = CGSizeZero;
-        drop.shadowBlurRadius = blur;
-        drop.shadowColor = [UIColor colorWithWhite:0 alpha:0.7];
-        fill[NSShadowAttributeName] = drop;
-    }
-    NSDictionary *stroke = @{
-        NSFontAttributeName: font,
-        NSStrokeColorAttributeName: [UIColor colorWithWhite:0 alpha:0.75],
-        NSStrokeWidthAttributeName: @(edge / fontSize * 100.0),
-    };
-    CGFloat pad = shadow ? ceil(blur * 1.5) + 1.0 : ceil(edge / 2.0) + 1.0;
+    NSShadow *drop = [[NSShadow alloc] init];
+    drop.shadowOffset = CGSizeZero;
+    drop.shadowBlurRadius = blur;
+    drop.shadowColor = UIColor.blackColor;
+    fill[NSShadowAttributeName] = drop;
+    CGFloat pad = ceil(blur * 1.5) + 1.0;
     CGSize imageSize = CGSizeMake(ceil(textSize.width) + pad * 2.0, ceil(textSize.height) + pad * 2.0);
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:imageSize];
     NSString *text = comment.text;
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        CGContextSetLineJoin(context.CGContext, kCGLineJoinRound);
-        CGPoint origin = CGPointMake(pad, pad);
-        if (!shadow) [text drawAtPoint:origin withAttributes:stroke];
-        [text drawAtPoint:origin withAttributes:fill];
+        [text drawAtPoint:CGPointMake(pad, pad) withAttributes:fill];
     }];
     if (!comment.layer) comment.layer = [CALayer layer];
     [CATransaction begin];
@@ -1061,6 +1048,278 @@ static void YMChatRegisterButton(void) {
     YMRegisterOverlayButton(spec);
 }
 
+#pragma mark - Diagnostics: where a replay's chat starts from
+
+// A replay's chat runs only once its panel opens: the panel hands the data
+// source a chat renderer, carrying the continuation the chat loads from. To
+// start it without the panel, that renderer (or what it's made from) has to
+// be found before then. This walks what the watch page holds, by strong
+// references only (calling nothing on what it meets but -description on a
+// few protobuf messages), and logs where chat renderers sit, which messages
+// mention live chat and where in them, the chat-named objects met, and their
+// chat methods. It runs a while after a video starts, and as the panel opens.
+
+static const NSUInteger kYMChatSearchMaxObjects = 5000;
+static const NSUInteger kYMChatSearchMaxDepth = 7;
+static const NSUInteger kYMChatSearchMaxRead = 24;
+static const NSUInteger kYMChatSearchMaxNoted = 25;
+// The video searched a while after it started, and the one searched as its
+// chat panel opened (once each).
+static NSString *sYMChatSearchedVideo;
+static NSString *sYMChatSearchedOpening;
+
+// Classes whose insides aren't searched (system, UI and library plumbing).
+static BOOL YMChatSearchSkips(const char *name) {
+    static const char *prefixes[] = {"UI", "CA", "NS", "CF", "AV", "OS_", "_", "MTL", "Fig", "WK", "AS", "GPB", "GTM"};
+    if (!name) return YES;
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+        if (strncmp(name, prefixes[i], strlen(prefixes[i])) == 0) return YES;
+    }
+    return NO;
+}
+
+// Whether a class keeps the ivar at this offset (from the start of the class's
+// own ivars) strongly, going by its ivar layout: bytes of words skipped (high
+// nibble) then words kept (low nibble), up to a zero byte.
+static BOOL YMChatLayoutKeeps(const uint8_t *layout, ptrdiff_t offset) {
+    ptrdiff_t index = 0, wanted = offset / (ptrdiff_t)sizeof(void *);
+    uint8_t byte;
+    while ((byte = *layout++)) {
+        index += byte >> 4;
+        if (index > wanted) return NO;
+        index += byte & 0x0F;
+        if (index > wanted) return YES;
+    }
+    return NO;
+}
+
+// What an object keeps strongly: a collection's first items, or the object
+// ivars its own (non-system) classes keep strongly.
+static void YMChatSearchChildren(id object, void (^visit)(id child, NSString *step)) {
+    @try {
+        if ([object isKindOfClass:NSDictionary.class]) {
+            NSUInteger n = 0;
+            for (id key in (NSDictionary *)object) {
+                if (n++ >= 40) break;
+                visit(((NSDictionary *)object)[key], [NSString stringWithFormat:@"[%@]", YMChatOneLine([key description], 40)]);
+            }
+            return;
+        }
+        if ([object isKindOfClass:NSArray.class] || [object isKindOfClass:NSSet.class] || [object isKindOfClass:NSOrderedSet.class]) {
+            NSUInteger n = 0;
+            for (id item in object) {
+                if (n >= 40) break;
+                visit(item, [NSString stringWithFormat:@"[%lu]", (unsigned long)n++]);
+            }
+            return;
+        }
+    } @catch (NSException *exception) {
+        return;
+    }
+    for (Class cls = [object class]; cls && !YMChatSearchSkips(class_getName(cls)); cls = class_getSuperclass(cls)) {
+        const uint8_t *layout = class_getIvarLayout(cls);
+        if (!layout) continue;
+        Class superclass = class_getSuperclass(cls);
+        ptrdiff_t start = superclass ? (ptrdiff_t)class_getInstanceSize(superclass) : 0;
+        unsigned count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        // The layout counts from where the class's own ivars start (rounded
+        // up to a word): a class whose first ivar isn't where expected is
+        // left alone rather than risk reading a word that isn't kept.
+        ptrdiff_t word = (ptrdiff_t)sizeof(void *), first = PTRDIFF_MAX;
+        for (unsigned i = 0; i < count; i++) first = MIN(first, ivar_getOffset(ivars[i]));
+        if (count && (first + word - 1) / word * word != start) count = 0;
+        for (unsigned i = 0; i < count; i++) {
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (!type || type[0] != '@' || type[1] == '?') continue;
+            ptrdiff_t offset = ivar_getOffset(ivars[i]) - start;
+            if (offset < 0 || !YMChatLayoutKeeps(layout, offset)) continue;
+            id child = object_getIvar(object, ivars[i]);
+            const char *ivarName = ivar_getName(ivars[i]);
+            if (child) visit(child, ivarName ? @(ivarName) : @"?");
+        }
+        free(ivars);
+    }
+}
+
+// Where in a protobuf message's description a text shows up: the fields
+// around it and its line, for its first few places.
+static NSArray<NSString *> *YMChatSearchPlaces(NSString *text, NSString *needle, NSUInteger most) {
+    NSMutableOrderedSet<NSString *> *places = [NSMutableOrderedSet orderedSet];
+    NSRange next = needle.length ? [text rangeOfString:needle] : NSMakeRange(NSNotFound, 0);
+    if (next.location == NSNotFound) return @[];
+    NSUInteger length = text.length;
+    unichar *chars = malloc(length * sizeof(unichar));
+    if (!chars) return @[];
+    [text getCharacters:chars range:NSMakeRange(0, length)];
+    NSMutableArray<NSString *> *fields = [NSMutableArray array];
+    NSUInteger lineStart = 0;
+    BOOL quoted = NO;
+    for (NSUInteger i = 0; i < length && next.location != NSNotFound && places.count < most; i++) {
+        if (i >= next.location) {
+            NSUInteger lineEnd = i;
+            while (lineEnd < length && chars[lineEnd] != '\n') lineEnd++;
+            NSString *line = [[NSString stringWithCharacters:chars + lineStart length:lineEnd - lineStart] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            NSMutableArray<NSString *> *named = [NSMutableArray array];
+            for (NSString *field in fields) if (field.length && ![field hasPrefix:@"<"]) [named addObject:field];
+            [named addObject:YMChatOneLine(line, 90)];
+            [places addObject:[named componentsJoinedByString:@" › "]];
+            NSUInteger from = MAX(i, NSMaxRange(next));
+            next = from < length ? [text rangeOfString:needle options:0 range:NSMakeRange(from, length - from)] : NSMakeRange(NSNotFound, 0);
+        }
+        unichar c = chars[i];
+        if (quoted) {
+            if (c == '\\') i++;
+            else if (c == '"') quoted = NO;
+            continue;
+        }
+        if (c == '"') quoted = YES;
+        else if (c == '\n') lineStart = i + 1;
+        else if (c == '{') {
+            NSString *field = [[NSString stringWithCharacters:chars + lineStart length:i - lineStart] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            [fields addObject:field];
+        } else if (c == '}' && fields.count) [fields removeLastObject];
+    }
+    free(chars);
+    return places.array;
+}
+
+// The start of the continuation in a chat renderer's description.
+static NSString *YMChatContinuationIn(NSString *text) {
+    NSRange start = text ? [text rangeOfString:@"continuation: \""] : NSMakeRange(NSNotFound, 0);
+    if (start.location == NSNotFound) return nil;
+    NSUInteger from = NSMaxRange(start);
+    NSRange end = [text rangeOfString:@"\"" options:0 range:NSMakeRange(from, text.length - from)];
+    if (end.location == NSNotFound || end.location - from < 16) return nil;
+    return [text substringWithRange:NSMakeRange(from, MIN(end.location - from, (NSUInteger)48))];
+}
+
+// A class's own methods about chat or engagement panels.
+static NSString *YMChatMethodsAbout(Class cls) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    unsigned count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    for (unsigned i = 0; i < count && names.count < 30; i++) {
+        NSString *name = NSStringFromSelector(method_getName(methods[i]));
+        if ([name rangeOfString:@"chat" options:NSCaseInsensitiveSearch].location != NSNotFound
+            || [name rangeOfString:@"engagementPanel" options:NSCaseInsensitiveSearch].location != NSNotFound) [names addObject:name];
+    }
+    free(methods);
+    return names.count ? [names componentsJoinedByString:@", "] : nil;
+}
+
+static void YMChatAddSearchStart(NSMutableArray *starts, NSMutableArray<NSString *> *names, id object, NSString *name) {
+    if (!object || [starts indexOfObjectIdenticalTo:object] != NSNotFound) return;
+    [starts addObject:object];
+    [names addObject:[NSString stringWithFormat:@"%@(%@)", name, NSStringFromClass([object class])]];
+}
+
+// A controller, those above it, and every controller under the topmost
+// watch page one above it.
+static void YMChatAddSearchControllers(NSMutableArray *starts, NSMutableArray<NSString *> *names, UIViewController *from, NSString *label) {
+    if (!from) return;
+    YMChatAddSearchStart(starts, names, from, label);
+    UIViewController *top = nil;
+    NSUInteger up = 0;
+    for (UIViewController *vc = from.parentViewController; vc && up < 12; vc = vc.parentViewController) {
+        YMChatAddSearchStart(starts, names, vc, [NSString stringWithFormat:@"%@↑%lu", label, (unsigned long)++up]);
+        if ([NSStringFromClass(vc.class) hasPrefix:@"YTWatch"]) top = vc;
+    }
+    if (!top) return;
+    NSMutableArray<UIViewController *> *below = [top.childViewControllers mutableCopy];
+    for (NSUInteger i = 0; i < below.count && i < 200 && starts.count < 90; i++) {
+        UIViewController *vc = below[i];
+        YMChatAddSearchStart(starts, names, vc, @"watch child");
+        [below addObjectsFromArray:vc.childViewControllers];
+        if (vc.presentedViewController) [below addObject:vc.presentedViewController];
+    }
+}
+
+static void YMChatSearchForReplay(NSString *when, NSArray *starts, NSArray<NSString *> *startNames, id loaded) {
+    Class messageClass = objc_getClass("GPBMessage");
+    Class rendererClass = objc_getClass("YTILiveChatRenderer");
+    Class nodeClass = objc_getClass("ASDisplayNode");
+    NSString *token = YMChatContinuationIn(loaded ? [loaded description] : nil);
+    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality];
+    NSMutableArray<NSArray *> *queue = [NSMutableArray array];
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
+    NSMutableArray<NSString *> *noted = [NSMutableArray array];
+    NSMutableArray<NSString *> *read = [NSMutableArray array];
+    NSMutableOrderedSet<Class> *chatClasses = [NSMutableOrderedSet orderedSet];
+    NSArray<NSString *> *worthReading = @[@"Response", @"WatchNext", @"EngagementPanel", @"Conversation", @"LiveChat"];
+
+    void (^consider)(id, NSString *, NSString *, NSUInteger) = ^(id object, NSString *parentPath, NSString *step, NSUInteger depth) {
+        if (!object || [seen containsObject:object]) return;
+        // Plain objects only (not proxies, classes or anything else).
+        Class realClass = object_getClass(object);
+        if (!realClass || class_isMetaClass(realClass)) return;
+        Class root = realClass;
+        while (class_getSuperclass(root)) root = class_getSuperclass(root);
+        if (root != NSObject.class) return;
+        [seen addObject:object];
+        Class cls = [object class];
+        NSString *name = NSStringFromClass(cls);
+        NSString *path = parentPath ? [NSString stringWithFormat:@"%@ › %@(%@)", parentPath, step, name] : step;
+        if (messageClass && [object isKindOfClass:messageClass]) {
+            if (rendererClass && [object isKindOfClass:rendererClass]) {
+                NSString *same = object == loaded ? @" (the one the chat loaded)"
+                    : (token && [[object description] containsString:token] ? @" (same continuation as the one loaded)" : @"");
+                if (found.count < kYMChatSearchMaxNoted) [found addObject:[NSString stringWithFormat:@"chat renderer%@ at %@", same, path]];
+                return;
+            }
+            BOOL worth = NO;
+            for (NSString *part in worthReading) if ([name containsString:part]) worth = YES;
+            if (!worth || read.count >= kYMChatSearchMaxRead) return;
+            [read addObject:name];
+            NSString *text = [object description];
+            NSMutableOrderedSet<NSString *> *places = [NSMutableOrderedSet orderedSet];
+            [places addObjectsFromArray:YMChatSearchPlaces(text, @"live_chat", 4)];
+            [places addObjectsFromArray:YMChatSearchPlaces(text, @"LiveChat", 3)];
+            BOOL hasToken = token && [text containsString:token];
+            if ((places.count || hasToken) && found.count < kYMChatSearchMaxNoted) {
+                [found addObject:[NSString stringWithFormat:@"%@ (%lu chars%@) at %@ mentions chat at: %@", name, (unsigned long)text.length,
+                    hasToken ? @", has the loaded continuation" : @"", path, places.count ? [places.array componentsJoinedByString:@" ‖ "] : @"(only the continuation)"]];
+            }
+            return;
+        }
+        BOOL collection = [object isKindOfClass:NSArray.class] || [object isKindOfClass:NSSet.class]
+            || [object isKindOfClass:NSOrderedSet.class] || [object isKindOfClass:NSDictionary.class];
+        if (!collection) {
+            if (YMChatSearchSkips(class_getName(cls))) return;
+            if ([object isKindOfClass:UIView.class] || [object isKindOfClass:CALayer.class] || (nodeClass && [object isKindOfClass:nodeClass])) return;
+            if (([name containsString:@"Chat"] || [name containsString:@"EngagementPanel"]) && noted.count < kYMChatSearchMaxNoted) {
+                [noted addObject:[NSString stringWithFormat:@"%@ at %@", name, path]];
+                if (chatClasses.count < 12) [chatClasses addObject:cls];
+            }
+        }
+        if (depth < kYMChatSearchMaxDepth && queue.count < kYMChatSearchMaxObjects) [queue addObject:@[object, path, @(depth)]];
+    };
+
+    for (NSUInteger i = 0; i < starts.count; i++) consider(starts[i], nil, startNames[i], 0);
+    for (NSUInteger head = 0; head < queue.count; head++) {
+        NSArray *entry = queue[head];
+        NSString *path = entry[1];
+        NSUInteger depth = [entry[2] unsignedIntegerValue];
+        YMChatSearchChildren(entry[0], ^(id child, NSString *step) {
+            consider(child, path, step, depth + 1);
+        });
+    }
+
+    YMDiagLog(@"Replay chat search (%@): %lu objects walked from %@%@; read %@", when, (unsigned long)queue.count,
+        YMChatOneLine([startNames componentsJoinedByString:@", "], 1500),
+        token ? [NSString stringWithFormat:@"; loaded continuation “%@…”", token] : @"",
+        read.count ? [read componentsJoinedByString:@", "] : @"no messages");
+    for (NSString *line in found) YMDiagLog(@"Replay chat search found %@", line);
+    if (!found.count) YMDiagLog(@"Replay chat search found no chat renderer or message mentioning live chat");
+    for (NSString *line in noted) YMDiagLog(@"Replay chat search met %@", line);
+    NSMutableOrderedSet<Class> *described = [NSMutableOrderedSet orderedSetWithOrderedSet:chatClasses];
+    for (id start in starts) if (described.count < 24) [described addObject:[start class]];
+    for (Class cls in described) {
+        NSString *methods = YMChatMethodsAbout(cls);
+        if (methods) YMDiagLog(@"Replay chat search: %@ can %@", NSStringFromClass(cls), methods);
+    }
+}
+
 #pragma mark - Hooks
 
 // When the data source first handed over messages since it loaded.
@@ -1099,6 +1358,23 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
         [self respondsToSelector:@selector(delegate)] ? NSStringFromClass([[self delegate] class]) : @"?",
         [self respondsToSelector:@selector(chatReplayEnabled)] ? ([self chatReplayEnabled] ? @"replay" : @"live") : @"?",
         model ? NSStringFromClass([model class]) : @"nothing", YMChatOneLine([model description], 1500));
+    // Who else holds what the chat was started with (once per video).
+    Class rendererClass = objc_getClass("YTILiveChatRenderer");
+    if (!rendererClass || ![model isKindOfClass:rendererClass]) return;
+    id source = self;
+    id panel = [self respondsToSelector:@selector(delegate)] ? [self delegate] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        YTPlayerViewController *player = sYMChatPlayer;
+        NSString *videoID = player.currentVideoID ?: @"?";
+        if ([videoID isEqualToString:sYMChatSearchedOpening]) return;
+        sYMChatSearchedOpening = videoID;
+        NSMutableArray *starts = [NSMutableArray array];
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        YMChatAddSearchControllers(starts, names, player, @"player");
+        if ([panel isKindOfClass:UIViewController.class]) YMChatAddSearchControllers(starts, names, panel, @"chat panel");
+        YMChatAddSearchStart(starts, names, source, @"chat source");
+        YMChatSearchForReplay([NSString stringWithFormat:@"as the chat opened, video %@", videoID], starts, names, model);
+    });
 }
 - (void)unload {
     YMDiagLog(@"Chat source %p unloads", self);
@@ -1144,6 +1420,26 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 - (void)watchController:(id)watchController didSetPlayerViewController:(YTPlayerViewController *)playerViewController {
     %orig;
     if (playerViewController) sYMChatPlayer = playerViewController;
+}
+%end
+
+// A while after a video starts, before its chat panel is opened (diagnostics:
+// where a replay's chat could be started from; once per video).
+%hook YTPlayerViewController
+- (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
+    %orig;
+    if (!YMDiagIsArmed()) return;
+    __weak YTPlayerViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        YTPlayerViewController *player = weakSelf;
+        NSString *videoID = player.currentVideoID;
+        if (!player || !videoID.length || [videoID isEqualToString:sYMChatSearchedVideo]) return;
+        sYMChatSearchedVideo = videoID;
+        NSMutableArray *starts = [NSMutableArray array];
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        YMChatAddSearchControllers(starts, names, player, @"player");
+        YMChatSearchForReplay([NSString stringWithFormat:@"8s after video %@ started", videoID], starts, names, nil);
+    });
 }
 %end
 
