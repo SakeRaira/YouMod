@@ -457,6 +457,7 @@ extern BOOL YMLightHooksAtLaunch(void);
 #define HideTabLabels @"YouModHideTabLabels"
 #define UseFrostedTabBar @"YouModUseFrostedTabBar"
 #define HiddenPivotBar @"YouModHiddenPivotBar"
+#define DisablesFloatingTabBar @"YouModDisablesFloatingTabBar"
 // Miscellaneous
 #define LiquidGlass @"YouModEnablesLiquidGlass"
 #define BackgroundPlayback @"YouModEnablesBackgroundPlayback"

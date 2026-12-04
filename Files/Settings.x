@@ -111,6 +111,7 @@ static NSArray<YMSettingsItem *> *YMTabBarItems(void) {
 
     return @[
         YMImageSegment(YMLOC(@"DEFAULT_TAB"), DefaultTab, defaultTabImages, 0),
+        YMToggle(YMLOC(@"DISABLES_FLOATING_TAB_BAR"), YMLOC(@"DISABLES_FLOATING_TAB_BAR_DESC"), DisablesFloatingTabBar),
         YMTextSegment(YMLOC(@"FORSTED_TAB_BAR"), UseFrostedTabBar, (@[YMLOC(@"DEFAULT"),YMLOC(@"ENABLED"), YMLOC(@"DISABLED")]), 0),
         [YMTextSegment(YMLOC(@"HIDDEN_PIVOT_BAR"), HiddenPivotBar, (@[YMLOC(@"DEFAULT"), YMLOC(@"ENABLED"), YMLOC(@"DISABLED")]), 0) visibleWhen:^BOOL(NSUserDefaults *defaults) {
             return ![YMHelpers isPad]; // iPhone layout only

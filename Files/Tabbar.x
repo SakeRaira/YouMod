@@ -449,6 +449,12 @@ static BOOL isTabSelected = NO;
 }
 %end
 
+// Floating (Liquid Glass) tab bar: turned off, YouTube puts back the classic
+// bar along the bottom edge. Its cold config is read at launch.
+%hook YTColdConfig
+- (BOOL)mainAppCoreClientIosEnablePositionedFloatyBars { return IS_ENABLED(DisablesFloatingTabBar) ? NO : %orig; }
+%end
+
 %hook YTAppDelegate
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     %orig;

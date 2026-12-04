@@ -574,6 +574,8 @@
 "HIDE_TAB_INDI_DESC" = "タブバーの新着マークをすべて非表示にします。";
 "HIDE_TAB_LABELS" = "タブのラベルを非表示";
 "HIDE_TAB_LABELS_DESC" = "タブバーのラベルをすべて非表示にします。";
+"DISABLES_FLOATING_TAB_BAR" = "浮いたタブバーをオフ";
+"DISABLES_FLOATING_TAB_BAR_DESC" = "Liquid Glassの浮いたタブバーをやめ、画面下端に沿った従来のタブバーにします。YouTubeの再起動後に反映されます。";
 "HISTORY_TAB" = "履歴";
 "GAMING_TAB" = "ゲーム";
 "SPORTS_TAB" = "スポーツ";

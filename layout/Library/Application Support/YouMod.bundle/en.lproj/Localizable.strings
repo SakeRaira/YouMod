@@ -574,6 +574,8 @@
 "HIDE_TAB_INDI_DESC" = "Hide all tab indicators in the tab bar.";
 "HIDE_TAB_LABELS" = "Hide tab labels";
 "HIDE_TAB_LABELS_DESC" = "Hide all tab labels in the tab bar.";
+"DISABLES_FLOATING_TAB_BAR" = "Turn off the floating tab bar";
+"DISABLES_FLOATING_TAB_BAR_DESC" = "Uses the classic tab bar along the bottom edge instead of the floating Liquid Glass one. Applies after restarting YouTube.";
 "HISTORY_TAB" = "History";
 "GAMING_TAB" = "Gaming";
 "SPORTS_TAB" = "Sports";
