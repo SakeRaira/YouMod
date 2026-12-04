@@ -53,6 +53,9 @@
 @interface YTDirectionalLightMetalView : UIView // an MTKView
 @end
 
+@interface YTWatchView : UIView // the watch page under the status bar
+@end
+
 @interface _ASDisplayLayer : CALayer
 @end
 
@@ -319,14 +322,41 @@ static void YMWPShowInSnapshots(UIView *host) {
     YMWPRefreshPlate(host);
 }
 
-// Before `root` is snapshotted: the pictures of those plates in it are lined
-// up with where they are now (a panel slides in without being laid out again).
-static void YMWPRefreshSnapshotPlatesIn(UIView *root) {
+// The plates in `root` lined up with where they are now (a panel slides in
+// without being laid out again): before `root` is snapshotted, only those seen
+// in snapshots.
+static void YMWPRefreshPlatesIn(UIView *root, BOOL onlySnapshots) {
     if (!sWPActive || !root || !YMWPIsAppWindow(root.window)) return;
     for (UIView *host in sWPHosts.allObjects) {
         YMWallpaperPlateLayer *plate = objc_getAssociatedObject(host, kYMWPPlateKey);
-        if (plate.snapshots && [host isDescendantOfView:root]) YMWPRefreshPlate(host);
+        if ((plate.snapshots || !onlySnapshots) && host != root && [host isDescendantOfView:root]) YMWPRefreshPlate(host);
     }
+}
+
+static void YMWPRefreshSnapshotPlatesIn(UIView *root) {
+    YMWPRefreshPlatesIn(root, YES);
+}
+
+// The watch page under the player (title, comments, related videos) is black
+// behind the list, which has its own backdrop. After growing back out of the
+// mini player that backdrop may not show, so the page gets a plate of its own
+// over its black (also in snapshots), and the plates in it are lined up again
+// as it's laid out. It shows only while the page's black does: if YouTube
+// lets what's behind the page through, so does the plate.
+static void YMWPPlateWatchPage(UIView *page) {
+    if (!sWPActive || !page || !YMWPIsAppWindow(page.window)) return;
+    YMWPInstallPlate(page, NO);
+    YMWPShowInSnapshots(page);
+    YMWallpaperPlateLayer *plate = objc_getAssociatedObject(page, kYMWPPlateKey);
+    CGColorRef color = page.backgroundColor.CGColor;
+    float opacity = color && CGColorGetAlpha(color) >= 0.5 ? 1 : 0;
+    if (plate && plate.opacity != opacity) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        plate.opacity = opacity;
+        [CATransaction commit];
+    }
+    YMWPRefreshPlatesIn(page, NO);
 }
 
 @interface YMWallpaperBackdropView : UIView
@@ -1414,6 +1444,19 @@ static void * volatile sWPBaseToken;
 %end
 %end
 
+%group WallpaperWatchPage
+%hook YTWatchView
+- (void)layoutSubviews {
+    %orig;
+    YMWPPlateWatchPage(self);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    %orig;
+    YMWPPlateWatchPage(self);
+}
+%end
+%end
+
 #pragma mark - Picking and deleting the picture
 
 static NSData *YMWPEncodedWallpaper(UIImage *image) {
@@ -1637,6 +1680,29 @@ static NSString *YMWPDiagnosticsText(void) {
     NSMutableArray *hostTexts = [NSMutableArray array];
     for (NSString *name in hosts) [hostTexts addObject:[NSString stringWithFormat:@"%@x%lu", name, (unsigned long)[hosts countForObject:name]]];
     [lines addObject:[NSString stringWithFormat:@"plates: %@", hostTexts.count ? [hostTexts componentsJoinedByString:@", "] : @"none"]];
+    // Each plate on screen: where, what hides it, whether its portal mirrors
+    // this window's wallpaper, and its picture.
+    CALayer *sourceLayer = ((UIView *)objc_getAssociatedObject(window, kYMWPSourceKey)).layer;
+    for (UIView *host in sWPHosts.allObjects) {
+        if (host.window != window) continue;
+        YMWallpaperPlateLayer *plate = objc_getAssociatedObject(host, kYMWPPlateKey);
+        NSString *hiddenBy = nil;
+        for (UIView *view = host; view && view != window; view = view.superview) {
+            if (view.hidden || view.alpha < 0.01) { hiddenBy = NSStringFromClass(view.class); break; }
+        }
+        CGRect frame = [host convertRect:host.bounds toView:window];
+        CALayer *portalSource = plate.portal ? YMWPPortalSourceOf(plate.portal) : nil;
+        CGRect pictureFrame = [plate.picture convertRect:plate.picture.bounds toLayer:window.layer];
+        [lines addObject:[NSString stringWithFormat:@"plate %@ in %@ [%.0f,%.0f %.0fx%.0f]%@ plate %@ opacity %.2f portal %@ picture %@ snapshots %d",
+            NSStringFromClass(host.class), NSStringFromClass(host.superview.class),
+            frame.origin.x, frame.origin.y, frame.size.width, frame.size.height,
+            hiddenBy ? [NSString stringWithFormat:@" hidden by %@", hiddenBy] : @"",
+            !plate ? @"missing" : plate.hidden ? @"hidden" : plate.superlayer != host.layer ? @"moved" : host.layer.sublayers.firstObject == plate ? @"at the back" : @"not at the back",
+            plate.opacity,
+            !plate.portal ? @"none" : portalSource == sourceLayer ? @"ok" : portalSource ? @"another wallpaper" : @"no source",
+            plate.picture.hidden ? @"hidden" : [NSString stringWithFormat:@"[%.0f,%.0f %.0fx%.0f]", pictureFrame.origin.x, pictureFrame.origin.y, pictureFrame.size.width, pictureFrame.size.height],
+            plate.snapshots]];
+    }
     const char *gradientColorClass = sWPGradientColorClass;
     [lines addObject:[NSString stringWithFormat:@"page token=%d fades skipped=%lu css colors=%s",
         sWPBaseToken != NULL, (unsigned long)sWPFadesSkipped, gradientColorClass ?: "-"]];
@@ -1719,6 +1785,7 @@ void YMWallpaperOpacityChanged(void) {
     if (objc_getClass("YTChipCloudCell")) %init(WallpaperChipCloud);
     if (objc_getClass("YTSubheaderContainerView")) %init(WallpaperSubheader);
     if (objc_getClass("YTTabTitlesView")) %init(WallpaperTabTitles);
+    if (objc_getClass("YTWatchView")) %init(WallpaperWatchPage);
     if (objc_getClass("YTHeaderContentComboView")) %init(WallpaperHeaderCombo);
     if (objc_getClass("YTMySubsFilterHeaderView")) %init(WallpaperMySubsFilterHeader);
     if (objc_getClass("ELMCSSLinearGradient") && objc_getClass("ELMCSSRadialGradient")) %init(WallpaperCSSFades);

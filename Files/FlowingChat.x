@@ -1208,6 +1208,58 @@ static NSString *YMChatMethodsAbout(Class cls) {
     return names.count ? [names componentsJoinedByString:@", "] : nil;
 }
 
+// A class's own methods: all, or only those making something (init…, new…,
+// …With…).
+static NSString *YMChatMethodNames(Class cls, BOOL onlyMaking, NSUInteger most) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    unsigned count = 0;
+    Method *methods = cls ? class_copyMethodList(cls, &count) : NULL;
+    for (unsigned i = 0; i < count && names.count < most; i++) {
+        NSString *name = NSStringFromSelector(method_getName(methods[i]));
+        if (onlyMaking && ![name hasPrefix:@"init"] && ![name hasPrefix:@"new"] && ![name containsString:@"With"]) continue;
+        [names addObject:name];
+    }
+    if (methods) free(methods);
+    return names.count ? [names componentsJoinedByString:@", "] : @"-";
+}
+
+// A class's own ivars, with the class of the objects ones.
+static NSString *YMChatIvarNames(Class cls, NSUInteger most) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    unsigned count = 0;
+    Ivar *ivars = cls ? class_copyIvarList(cls, &count) : NULL;
+    for (unsigned i = 0; i < count && names.count < most; i++) {
+        const char *name = ivar_getName(ivars[i]), *type = ivar_getTypeEncoding(ivars[i]);
+        NSString *typeText = type ? @(type) : @"?";
+        if ([typeText hasPrefix:@"@\""]) typeText = [typeText substringWithRange:NSMakeRange(2, (NSUInteger)MAX((NSInteger)typeText.length - 3, 0))];
+        [names addObject:[NSString stringWithFormat:@"%s:%@", name ?: "?", typeText]];
+    }
+    if (ivars) free(ivars);
+    return names.count ? [names componentsJoinedByString:@", "] : @"-";
+}
+
+// How the chat panel is made (once): what the classes that make it or start
+// its chat can do, how they're made, and what they keep.
+static void YMChatLogMaking(void) {
+    static BOOL logged;
+    if (logged) return;
+    logged = YES;
+    NSArray<NSString *> *whole = @[@"YTMainAppEngagementPanelContentViewControllerFactory", @"YTMainAppEngagementPanelContentViewControllerHandler",
+        @"YCHLiveChatController", @"YTEngagementPanelViewControllerManager"];
+    NSArray<NSString *> *making = @[@"YTLiveChatViewController", @"YCHLiveChatDataSource", @"YTEngagementPanelViewControllerImpl", @"YCHLiveChatReplayHandler"];
+    for (NSString *name in [whole arrayByAddingObjectsFromArray:making]) {
+        Class cls = objc_getClass(name.UTF8String);
+        if (!cls) {
+            YMDiagLog(@"Chat making: no %@", name);
+            continue;
+        }
+        BOOL all = [whole containsObject:name];
+        YMDiagLog(@"Chat making: %@ (from %@) %@ %@; the class can %@; keeps %@", name, NSStringFromClass(class_getSuperclass(cls)),
+            all ? @"can" : @"is made with", YMChatMethodNames(cls, !all, all ? 80 : 20),
+            YMChatMethodNames(object_getClass(cls), NO, 20), YMChatIvarNames(cls, 50));
+    }
+}
+
 static void YMChatAddSearchStart(NSMutableArray *starts, NSMutableArray<NSString *> *names, id object, NSString *name) {
     if (!object || [starts indexOfObjectIdenticalTo:object] != NSNotFound) return;
     [starts addObject:object];
@@ -1318,6 +1370,7 @@ static void YMChatSearchForReplay(NSString *when, NSArray *starts, NSArray<NSStr
         NSString *methods = YMChatMethodsAbout(cls);
         if (methods) YMDiagLog(@"Replay chat search: %@ can %@", NSStringFromClass(cls), methods);
     }
+    YMChatLogMaking();
 }
 
 #pragma mark - Hooks
@@ -1363,6 +1416,13 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
     if (!rendererClass || ![model isKindOfClass:rendererClass]) return;
     id source = self;
     id panel = [self respondsToSelector:@selector(delegate)] ? [self delegate] : nil;
+    // Whether the chat starts before its panel is on screen.
+    if ([panel isKindOfClass:UIViewController.class]) {
+        UIViewController *controller = panel;
+        YMDiagLog(@"Chat starts with its panel's view %@, %@, under %@ (on the main thread: %d)",
+            controller.isViewLoaded ? @"loaded" : @"not loaded", controller.viewIfLoaded.window ? @"on screen" : @"off screen",
+            NSStringFromClass(controller.parentViewController.class) ?: @"nothing", NSThread.isMainThread);
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         YTPlayerViewController *player = sYMChatPlayer;
         NSString *videoID = player.currentVideoID ?: @"?";
@@ -1395,6 +1455,11 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 
 // The chat panel (diagnostics: whether a replay's chat starts only with it).
 %hook YTLiveChatViewController
+- (void)viewDidLoad {
+    %orig;
+    YMDiagLog(@"Chat panel's view loads (%@, under %@)", self.view.window ? @"on screen" : @"off screen",
+        NSStringFromClass(self.parentViewController.class) ?: @"nothing");
+}
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     YMDiagLog(@"Chat panel shows");
