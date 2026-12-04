@@ -425,6 +425,8 @@
 "LIVE_RESUME_DONE" = "Resumed where you left off (%@ behind live)";
 "LIVE_PIP_SKIP" = "Skip buttons in picture in picture for live streams";
 "LIVE_PIP_SKIP_DESC" = "In picture in picture, the 10-second back and forward buttons work on live streams that can be rewound.";
+"FLOWING_CHAT" = "Flowing live chat";
+"FLOWING_CHAT_DESC" = "Shows live chat messages running across the video from right to left. Works for live streams and chat replays.";
 "HIDE_CONTENT_WARNING" = "Skip content warning";
 "HIDE_CONTENT_WARNING_DESC" = "Automatically skip the sensitive content warning alert in some vidoes.";
 "AUTO_FULLSCREEN" = "Auto fullscreen";

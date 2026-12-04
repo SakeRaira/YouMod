@@ -406,6 +406,7 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"LIVE_RESUME"), YMLOC(@"LIVE_RESUME_DESC"), LiveResume),
             [YMToggle(YMLOC(@"LIVE_RESUME_CONFIRM"), YMLOC(@"LIVE_RESUME_CONFIRM_DESC"), LiveResumeConfirm) visibleWhenBoolKey:LiveResume],
             YMToggle(YMLOC(@"LIVE_PIP_SKIP"), YMLOC(@"LIVE_PIP_SKIP_DESC"), LivePiPSkip),
+            YMToggle(YMLOC(@"FLOWING_CHAT"), YMLOC(@"FLOWING_CHAT_DESC"), FlowingChat),
             YMToggle(YMLOC(@"AUTO_FULLSCREEN"), YMLOC(@"AUTO_FULLSCREEN_DESC"), AutoFullScreen),
             YMToggle(YMLOC(@"AUTO_EXIT_FULLSCREEN"), YMLOC(@"AUTO_EXIT_FULLSCREEN_DESC"), AutoExitFullScreen),
             YMToggle(YMLOC(@"AUTO_FEED_MUTE"), YMLOC(@"AUTO_FEED_MUTE_DESC"), AutoFeedMute),
