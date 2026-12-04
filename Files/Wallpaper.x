@@ -337,6 +337,56 @@ static void YMWPRefreshSnapshotPlatesIn(UIView *root) {
     YMWPRefreshPlatesIn(root, YES);
 }
 
+// The watch page is snapshotted where it is, then slides into the mini player
+// or back out of it without being laid out again, and is shown through a live
+// copy of itself where only the plates' pictures show. So for a moment after,
+// the plates in it (and it) are lined up on every frame, and their pictures
+// end up where the page does instead of where it was.
+static NSHashTable<UIView *> *sWPFollowRoots;
+static CADisplayLink *sWPFollowLink;
+static CFTimeInterval sWPFollowUntil;
+static CFTimeInterval const kYMWPFollowSeconds = 2.0;
+
+static UIWindow *YMWPWindowOf(UIView *view) {
+    return [view isKindOfClass:UIWindow.class] ? (UIWindow *)view : view.window;
+}
+
+@interface YMWPFollower : NSObject
+@end
+
+@implementation YMWPFollower
++ (void)step:(CADisplayLink *)link {
+    for (UIView *root in sWPFollowRoots.allObjects) {
+        if (!YMWPIsAppWindow(YMWPWindowOf(root))) continue;
+        for (UIView *host in sWPHosts.allObjects) {
+            if ([host isDescendantOfView:root]) YMWPRefreshPlate(host); // root itself included
+        }
+    }
+    if (CACurrentMediaTime() < sWPFollowUntil) return;
+    [link invalidate];
+    sWPFollowLink = nil;
+    [sWPFollowRoots removeAllObjects];
+}
+@end
+
+static void YMWPFollowPlatesIn(UIView *root) {
+    if (!sWPActive || !root || !YMWPIsAppWindow(YMWPWindowOf(root))) return;
+    BOOL hasPlates = NO;
+    for (UIView *host in sWPHosts.allObjects) {
+        if ([host isDescendantOfView:root]) {
+            hasPlates = YES;
+            break;
+        }
+    }
+    if (!hasPlates) return;
+    if (!sWPFollowRoots) sWPFollowRoots = [NSHashTable weakObjectsHashTable];
+    [sWPFollowRoots addObject:root];
+    sWPFollowUntil = CACurrentMediaTime() + kYMWPFollowSeconds;
+    if (sWPFollowLink) return;
+    sWPFollowLink = [CADisplayLink displayLinkWithTarget:YMWPFollower.class selector:@selector(step:)];
+    [sWPFollowLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
 // The watch page under the player (title, comments, related videos) is black
 // behind the list, which has its own backdrop. After growing back out of the
 // mini player that backdrop may not show, so the page gets a plate of its own
@@ -1398,11 +1448,21 @@ static void * volatile sWPBaseToken;
 %hook UIView
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
     YMWPRefreshSnapshotPlatesIn(self);
+    YMWPFollowPlatesIn(self);
     return %orig;
 }
 - (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates withCapInsets:(UIEdgeInsets)capInsets {
     YMWPRefreshSnapshotPlatesIn(self);
+    YMWPFollowPlatesIn(self);
     return %orig;
+}
+%end
+
+// Growing back out of the mini player.
+%hook YTWatchLayerViewController
+- (void)didExpandWatchFlowWithGestureType:(int)gestureType {
+    %orig;
+    if (self.isViewLoaded) YMWPFollowPlatesIn(self.view.window);
 }
 %end
 
