@@ -63,7 +63,6 @@ static const NSTimeInterval kYMChatLateGrace = 15.0;
 
 // The watch page's player (its view gets the comments).
 static __weak YTPlayerViewController *sYMChatPlayer;
-static NSMutableOrderedSet<NSString *> *sYMChatSeenIDs;
 // The video whose chat was last heard from (for the player button).
 static NSString *sYMChatVideoID;
 
@@ -483,6 +482,9 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
 // How long after being sent the latest messages came in, and the middle one.
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *lateness;
 @property (nonatomic, assign) double late;
+// Messages had (by id): when, and in what order.
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *seenAt;
+@property (nonatomic, strong) NSMutableArray<NSString *> *seenOrder;
 @property (nonatomic, strong) CADisplayLink *link;
 // The comments' own time: it stands still while the video is paused.
 @property (nonatomic, assign) CFTimeInterval clock;
@@ -491,6 +493,7 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
 @property (nonatomic, assign) CFTimeInterval mediaMovedAt;
 @property (nonatomic, assign) CGSize laidOutSize;
 @property (nonatomic, copy) NSString *videoID;
+- (BOOL)isNewMessage:(NSString *)messageID replay:(BOOL)replay;
 - (void)addComment:(NSString *)text;
 - (void)addLiveComment:(NSString *)text sentAt:(NSTimeInterval)sent history:(BOOL)history;
 - (double)liveDelay;
@@ -521,6 +524,8 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
         _heard = [NSMutableArray array];
         _lateness = [NSMutableArray array];
         _late = kYMChatLateGuess;
+        _seenAt = [NSMutableDictionary dictionary];
+        _seenOrder = [NSMutableArray array];
         _liveLag = -1;
         _laidOutSize = frame.size;
     }
@@ -575,26 +580,36 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
 #pragma mark Drawing
 
 // White letters with a dark edge drawn under them, so where the letters'
-// strokes overlap the edge doesn't cross them.
+// strokes overlap the edge doesn't cross them; or, as set, with a shadow
+// straight under them (no offset), spreading out around them.
 - (void)drawComment:(YMChatComment *)comment {
     CGFloat fontSize = [self commentFontSize];
     UIFont *font = [UIFont boldSystemFontOfSize:fontSize];
+    BOOL shadow = IS_ENABLED(FlowingChatShadow);
     CGFloat edge = MAX(2.0, round(fontSize * 0.16));
-    NSDictionary *fill = @{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor};
+    CGFloat blur = MAX(2.0, round(fontSize * 0.2));
+    NSMutableDictionary *fill = [@{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor} mutableCopy];
+    CGSize textSize = [comment.text sizeWithAttributes:fill];
+    if (shadow) {
+        NSShadow *drop = [[NSShadow alloc] init];
+        drop.shadowOffset = CGSizeZero;
+        drop.shadowBlurRadius = blur;
+        drop.shadowColor = [UIColor colorWithWhite:0 alpha:0.7];
+        fill[NSShadowAttributeName] = drop;
+    }
     NSDictionary *stroke = @{
         NSFontAttributeName: font,
         NSStrokeColorAttributeName: [UIColor colorWithWhite:0 alpha:0.75],
         NSStrokeWidthAttributeName: @(edge / fontSize * 100.0),
     };
-    CGSize textSize = [comment.text sizeWithAttributes:fill];
-    CGFloat pad = ceil(edge / 2.0) + 1.0;
+    CGFloat pad = shadow ? ceil(blur * 1.5) + 1.0 : ceil(edge / 2.0) + 1.0;
     CGSize imageSize = CGSizeMake(ceil(textSize.width) + pad * 2.0, ceil(textSize.height) + pad * 2.0);
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:imageSize];
     NSString *text = comment.text;
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         CGContextSetLineJoin(context.CGContext, kCGLineJoinRound);
         CGPoint origin = CGPointMake(pad, pad);
-        [text drawAtPoint:origin withAttributes:stroke];
+        if (!shadow) [text drawAtPoint:origin withAttributes:stroke];
         [text drawAtPoint:origin withAttributes:fill];
     }];
     if (!comment.layer) comment.layer = [CALayer layer];
@@ -654,6 +669,23 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
 - (void)addComment:(NSString *)text {
     [self queueText:text];
     [self ymStartTicking];
+}
+
+// Whether a message is new here (this video): for a live chat, at all (the
+// chat under the player and the one over it each hand over what was said
+// before they opened); for a replay, lately (the two handing it over about
+// together), so going back in the video shows it again.
+- (BOOL)isNewMessage:(NSString *)messageID replay:(BOOL)replay {
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *seen = self.seenAt[messageID];
+    if (seen && (!replay || now - seen.doubleValue < 10.0)) return NO;
+    if (!seen) [self.seenOrder addObject:messageID];
+    self.seenAt[messageID] = @(now);
+    while (self.seenOrder.count > kYMChatMaxKept) {
+        [self.seenAt removeObjectForKey:self.seenOrder[0]];
+        [self.seenOrder removeObjectAtIndex:0];
+    }
+    return YES;
 }
 
 // A live message, kept in the order they were sent. history: one of those
@@ -862,6 +894,8 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
     [self.heard removeAllObjects];
     [self.lateness removeAllObjects];
     self.late = kYMChatLateGuess;
+    [self.seenAt removeAllObjects];
+    [self.seenOrder removeAllObjects];
     self.shownUpTo = 0;
     self.lastDelay = 0;
     self.liveLag = -1;
@@ -934,23 +968,21 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
 
     for (NSDictionary *message in messages) {
         counts.messages++;
-        NSString *messageID = message[@"id"];
-        if (messageID.length) {
-            if ([sYMChatSeenIDs containsObject:messageID]) {
-                counts.repeats++;
-                continue;
-            }
-            [sYMChatSeenIDs addObject:messageID];
-            while (sYMChatSeenIDs.count > kYMChatMaxKept) [sYMChatSeenIDs removeObjectAtIndex:0];
-        }
         NSString *text = message[@"text"];
         if (!text.length) {
             counts.noText++;
             continue;
         }
         sYMChatLastText = text;
+        if (!view) continue;
+        // Had already (from the other chat, or before): only counted as had
+        // once it's been taken in, so it's taken when there's a view for it.
+        NSString *messageID = message[@"id"];
+        if (messageID.length && ![view isNewMessage:messageID replay:replay]) {
+            counts.repeats++;
+            continue;
+        }
         if (replay) {
-            if (!view) continue;
             [view addComment:text];
             counts.shown++;
             continue;
@@ -962,7 +994,6 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
             counts.old++;
             continue;
         }
-        if (!view) continue;
         NSTimeInterval sent = usec ? usec / 1e6 : came - view.late;
         [view addLiveComment:text sentAt:sent history:history];
         if (!history) {
@@ -1117,7 +1148,6 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 %end
 
 %ctor {
-    sYMChatSeenIDs = [NSMutableOrderedSet orderedSet];
     %init;
     YMChatRegisterButton();
 }

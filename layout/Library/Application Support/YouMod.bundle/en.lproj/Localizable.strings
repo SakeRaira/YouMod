@@ -429,6 +429,8 @@
 "FLOWING_CHAT_DESC" = "Shows live chat messages running across the video from right to left. Works for live streams and chat replays.";
 "FLOWING_CHAT_SIZE" = "Comment size";
 "FLOWING_CHAT_OPACITY" = "Comment opacity";
+"FLOWING_CHAT_SHADOW" = "Shadow instead of outline";
+"FLOWING_CHAT_SHADOW_DESC" = "Puts a soft shadow around the letters (no offset, 70% opacity) instead of a dark outline.";
 "FLOWING_CHAT_DURATION" = "Comment display time";
 "FLOWING_CHAT_DURATION_DESC" = "Seconds each comment takes to cross the video. Shorter is faster. Every comment takes the same time, so long comments move faster than short ones.";
 "FLOWING_CHAT_BUTTON" = "Flowing chat";

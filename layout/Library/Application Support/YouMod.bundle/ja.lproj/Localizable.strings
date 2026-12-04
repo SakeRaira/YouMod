@@ -429,6 +429,8 @@
 "FLOWING_CHAT_DESC" = "ライブ配信やアーカイブのチャットを、動画の上で右から左へ流します。";
 "FLOWING_CHAT_SIZE" = "コメントの大きさ";
 "FLOWING_CHAT_OPACITY" = "コメントの不透明度";
+"FLOWING_CHAT_SHADOW" = "縁取りの代わりに影をつける";
+"FLOWING_CHAT_SHADOW_DESC" = "黒い縁取りの代わりに、文字の周りにぼかした影（ずらしなし、不透明度70%）をつけます。";
 "FLOWING_CHAT_DURATION" = "コメントが流れる時間";
 "FLOWING_CHAT_DURATION_DESC" = "1件のコメントが右端から左端まで流れる秒数。短いほど速く流れます。どのコメントも同じ時間で流れるので、長いコメントほど速く動きます。";
 "FLOWING_CHAT_BUTTON" = "コメント表示";
