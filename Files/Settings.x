@@ -410,6 +410,7 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             [YMSlider(YMLOC(@"FLOWING_CHAT_SIZE"), nil, FlowingChatSize, 50, 200, 10, 100) visibleWhenBoolKey:FlowingChat],
             [YMSlider(YMLOC(@"FLOWING_CHAT_OPACITY"), nil, FlowingChatOpacity, 10, 100, 5, 100) visibleWhenBoolKey:FlowingChat],
             [YMSlider(YMLOC(@"FLOWING_CHAT_DURATION"), YMLOC(@"FLOWING_CHAT_DURATION_DESC"), FlowingChatDuration, 2, 10, 1, 4) visibleWhenBoolKey:FlowingChat],
+            YMToggle(YMLOC(@"CHAT_CHANNEL_NAMES"), YMLOC(@"CHAT_CHANNEL_NAMES_DESC"), ChatChannelNames),
             YMToggle(YMLOC(@"AUTO_FULLSCREEN"), YMLOC(@"AUTO_FULLSCREEN_DESC"), AutoFullScreen),
             YMToggle(YMLOC(@"AUTO_EXIT_FULLSCREEN"), YMLOC(@"AUTO_EXIT_FULLSCREEN_DESC"), AutoExitFullScreen),
             YMToggle(YMLOC(@"AUTO_FEED_MUTE"), YMLOC(@"AUTO_FEED_MUTE_DESC"), AutoFeedMute),

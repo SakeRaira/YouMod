@@ -453,6 +453,49 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
     }
 }
 
+// Chat authors' handles and channel ids, noted before YouTube makes the
+// chat's rows, so ChannelName.x can show their channel names there.
+static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
+    for (id action in actions) {
+        id replay = YMChatExtension(action, @"YTIReplayChatItemAction", @"replayChatItemAction") ?: YMChatField(action, @"replayChatItemAction");
+        NSArray *inner = YMChatField(replay, @"actionsArray");
+        if ([inner isKindOfClass:NSArray.class]) {
+            if (depth < 2) YMChatNoteAuthors(inner, depth + 1);
+            continue;
+        }
+        id item = YMChatField(YMChatAddAction(action), @"item");
+        id renderer = YMChatField(item, @"liveChatTextMessageRenderer")
+            ?: YMChatExtension(item, @"YTILiveChatItemRendererRoot", @"liveChatTextMessageRenderer")
+            ?: YMChatField(item, @"liveChatPaidMessageRenderer")
+            ?: YMChatExtension(item, @"YTILiveChatPaidMessageRendererRoot", @"liveChatPaidMessageRenderer");
+        if (renderer) {
+            YMChannelNameNoteChatAuthor(YMChatText(YMChatField(renderer, @"authorName")), YMChatField(renderer, @"authorExternalChannelId"));
+            continue;
+        }
+        id element = YMChatField(item, @"elementRenderer");
+        NSString *channelID = YMChatField(YMChatField(element, @"compatibilityOptions"), @"liveChatAuthorExternalChannelId");
+        if (![channelID isKindOfClass:NSString.class] || !channelID.length) continue;
+        // Where a text message has the author, else the first string that's
+        // only a handle (gifts, memberships…).
+        NSArray<NSArray<NSString *> *> *strings = YMChatElementStrings(element);
+        NSString *handle = nil;
+        for (NSArray<NSString *> *entry in strings) {
+            if ([entry[0] hasSuffix:kYMChatAuthorPath]) {
+                handle = entry[1];
+                break;
+            }
+        }
+        for (NSArray<NSString *> *entry in handle ? @[] : strings) {
+            NSString *text = [entry[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if ([text hasPrefix:@"@"] && text.length > 3 && text.length <= 31 && [text rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location == NSNotFound) {
+                handle = text;
+                break;
+            }
+        }
+        if (handle) YMChannelNameNoteChatAuthor(handle, channelID);
+    }
+}
+
 #pragma mark - The view
 
 @interface YMChatComment : NSObject
@@ -1402,15 +1445,6 @@ static id YMChatIvar(id object, const char *name) {
     return object_getIvar(object, ivar);
 }
 
-// A protobuf message's field by its getter's name, if it's set.
-static id YMChatField(id message, NSString *name) {
-    SEL getter = NSSelectorFromString(name);
-    if (!message || ![message respondsToSelector:getter]) return nil;
-    SEL has = NSSelectorFromString([NSString stringWithFormat:@"has%@%@", [name substringToIndex:1].uppercaseString, [name substringFromIndex:1]]);
-    if ([message respondsToSelector:has] && !((BOOL (*)(id, SEL))objc_msgSend)(message, has)) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)(message, getter);
-}
-
 static NSArray *YMChatFieldList(id message, NSString *name) {
     id list = YMChatField(message, name);
     return [list isKindOfClass:NSArray.class] ? list : @[];
@@ -1492,6 +1526,8 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 
 %hook YCHLiveChatDataSource
 - (void)consumeActions:(NSArray *)actions {
+    // Authors noted before the rows are made, so their channel names can go in.
+    if (IS_ENABLED(ChatChannelNames) && [actions isKindOfClass:NSArray.class]) YMChatNoteAuthors(actions, 0);
     %orig;
     if (!IS_ENABLED(FlowingChat) && !YMDiagIsArmed()) return;
     if (![actions isKindOfClass:NSArray.class] || !actions.count) return;

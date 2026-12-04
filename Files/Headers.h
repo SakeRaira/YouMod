@@ -311,6 +311,7 @@
 #define HideRelatedVideos @"YouModHideRelatedVideos"
 #define DeArrowEnabled @"YouModDeArrowEnabled"
 #define ShowChannelName @"YouModShowChannelName"
+#define ChatChannelNames @"YouModChatChannelNames" // chat authors by channel name, not @handle
 #define HideHomeTabs @"YouModHideHomeTabs"
 #define HideFeedActions @"YouModHideFeedActions"
 #define RelatedMinViewsIndex @"YouModRelatedMinViewsIndex"
@@ -804,6 +805,8 @@ extern void YMWallpaperCopyDiagnostics(void);
 extern void YMDiagnosticsArm(void);
 extern BOOL YMDiagIsArmed(void);
 extern void YMDiagLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+// A chat author's handle and channel id, for showing their channel name (ChannelName.x).
+extern void YMChannelNameNoteChatAuthor(NSString *handle, NSString *channelID);
 extern NSString *YMDiagTimeRange(CMTimeRange range);
 // CoveringOverlays.x: a share sheet or document picker view entering or
 // leaving a window, so other tweaks' full-screen overlays can be kept off it.

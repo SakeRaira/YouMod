@@ -14,6 +14,15 @@
 //    "•"/"·" separator (titles, comments and mentions don't look like that);
 //  - its cell also shows a video thumbnail (i.ytimg.com/vi/<id>/…);
 //  - the handle maps to a name oEmbed returned for that exact handle.
+//
+// Chat (live and replays) shows authors by @handle too. A chat item carries
+// its author's handle and channel id (FlowingChat.x notes them as the chat
+// comes in, before its rows are made), but not the name, and chatters mostly
+// have no videos to ask oEmbed about: the name is read off the channel's page
+// instead (only as far as its <head>: the download stops at the name), a few
+// at a time, the latest authors first. A text node is a chat author's when it
+// starts with "@handle" (then the end, a space or a separator) and the handle
+// is one noted from the chat. Names go in the same cache as the feeds'.
 
 static NSTimeInterval const kYMCNTTL = 14 * 24 * 3600;
 static NSUInteger const kYMCNMaxEntries = 5000;
@@ -31,8 +40,24 @@ static NSMutableDictionary<NSString *, NSHashTable *> *ymCNWaiting = nil;
 // Thumbnail image node -> byline text node waiting for that thumbnail's URL.
 static NSMapTable *ymCNImageWatchers = nil;
 static NSURLSession *ymCNSession = nil;
-// Hot paths run for every text node, so the preference is cached here.
+// Hot paths run for every text node, so the preferences are cached here.
 static BOOL ymCNEnabled = NO;
+static BOOL ymCNChatEnabled = NO;
+
+// Chat authors: handle key -> channel id, and back.
+static NSMutableDictionary<NSString *, NSString *> *ymCNChatChannels = nil;
+static NSMutableDictionary<NSString *, NSString *> *ymCNChatHandles = nil;
+static NSUInteger const kYMCNMaxChatAuthors = 5000;
+// Channel pages: ids waiting (newest last), ids looked up (or being) this
+// session, and how many are being read.
+static NSMutableOrderedSet<NSString *> *ymCNPageWaiting = nil;
+static NSMutableSet<NSString *> *ymCNPageRequested = nil;
+static NSUInteger ymCNPagesRunning = 0;
+static NSUInteger const kYMCNMaxPagesRunning = 3;
+static NSUInteger const kYMCNMaxPagesWaiting = 100;
+static NSUInteger const kYMCNMaxPageBytes = 1024 * 1024;
+static NSURLSession *ymCNPageSession = nil;
+static NSOperationQueue *ymCNPageQueue = nil;
 
 static const void *kYMCNNodeState = &kYMCNNodeState;      // NSNumber wrapping YMCNNodeState
 static const void *kYMCNImageVideoID = &kYMCNImageVideoID; // NSString video ID of a thumbnail node
@@ -45,6 +70,7 @@ typedef NS_ENUM(NSInteger, YMCNNodeState) {
     YMCNNodeStateByline,    // sits next to a video thumbnail
     YMCNNodeStateRetry,     // no thumbnail found on the first try
     YMCNNodeStateNotByline, // no thumbnail found on the second try either
+    YMCNNodeStateChat,      // a chat author's handle
 };
 
 static YMCNNodeState YMCNGetState(ASDisplayNode *node) {
@@ -101,6 +127,26 @@ static NSRange YMCNHandleRange(NSString *text) {
         return none;
     }
     return range;
+}
+
+// Range of a leading "@handle" ending the text or followed by a space, a
+// separator or an attachment (a chat author's name, perhaps with the message
+// after it), or location NSNotFound.
+static NSRange YMCNChatHandleRange(NSString *text) {
+    NSRange none = NSMakeRange(NSNotFound, 0);
+    NSUInteger length = text.length;
+    NSUInteger i = 0;
+    while (i < length && YMCNIsBidiMark([text characterAtIndex:i])) i++;
+    if (i >= length || [text characterAtIndex:i] != '@') return none;
+    NSUInteger start = i++;
+    while (i < length && YMCNIsHandleChar([text characterAtIndex:i])) i++;
+    NSUInteger handleLength = i - start - 1;
+    if (handleLength < 3 || handleLength > 30) return none;
+    if (i < length) {
+        unichar c = [text characterAtIndex:i];
+        if (!YMCNIsSeparator(c) && ![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:c] && c != 0xFFFC && !YMCNIsBidiMark(c)) return none;
+    }
+    return NSMakeRange(start, i - start);
 }
 
 static NSString *YMCNKey(NSString *handle) {
@@ -206,10 +252,11 @@ static void YMCNStoreName(NSString *handle, NSString *name) {
 }
 
 // The text with its leading "@handle" swapped for the cached channel name, or
-// nil when there's nothing to swap.
-static NSAttributedString *YMCNReplacedText(NSAttributedString *text) {
+// nil when there's nothing to swap. `chat`: the handle as a chat author's
+// name may be followed by more.
+static NSAttributedString *YMCNReplacedText(NSAttributedString *text, BOOL chat) {
     NSString *string = text.string;
-    NSRange range = YMCNHandleRange(string);
+    NSRange range = chat ? YMCNChatHandleRange(string) : YMCNHandleRange(string);
     if (range.location == NSNotFound) return nil;
     NSString *name = YMCNCachedName([string substringWithRange:NSMakeRange(range.location + 1, range.length - 1)]);
     if (name.length == 0 || [name isEqualToString:[string substringWithRange:range]]) return nil;
@@ -319,6 +366,220 @@ static void YMCNLookUp(NSArray<NSString *> *videoIDs) {
     }
 }
 
+#pragma mark - Chat authors' names, off their channel pages
+
+static BOOL YMCNIsChannelID(NSString *string) {
+    if (string.length != 24 || ![string hasPrefix:@"UC"]) return NO;
+    static NSCharacterSet *invalid = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        invalid = [[NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"] invertedSet];
+    });
+    return [string rangeOfCharacterFromSet:invalid].location == NSNotFound;
+}
+
+// "&amp;", "&#39;", "&#x27;"… in an attribute's value.
+static NSString *YMCNDecodeEntities(NSString *text) {
+    if ([text rangeOfString:@"&"].location == NSNotFound) return text;
+    static NSRegularExpression *entity = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        entity = [NSRegularExpression regularExpressionWithPattern:@"&(#[xX][0-9A-Fa-f]{1,6}|#[0-9]{1,7}|amp|lt|gt|quot|apos);" options:0 error:nil];
+    });
+    NSMutableString *decoded = [NSMutableString string];
+    __block NSUInteger last = 0;
+    [entity enumerateMatchesInString:text options:0 range:NSMakeRange(0, text.length) usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+        [decoded appendString:[text substringWithRange:NSMakeRange(last, match.range.location - last)]];
+        NSString *body = [text substringWithRange:[match rangeAtIndex:1]];
+        NSString *character = nil;
+        if ([body hasPrefix:@"#"]) {
+            BOOL hex = body.length > 1 && ([body characterAtIndex:1] == 'x' || [body characterAtIndex:1] == 'X');
+            unsigned long long value = strtoull([body substringFromIndex:hex ? 2 : 1].UTF8String, NULL, hex ? 16 : 10);
+            if (value > 0 && value <= 0x10FFFF) {
+                UTF32Char scalar = (UTF32Char)value;
+                character = [[NSString alloc] initWithBytes:&scalar length:sizeof(scalar) encoding:NSUTF32LittleEndianStringEncoding];
+            }
+        } else {
+            character = @{@"amp": @"&", @"lt": @"<", @"gt": @">", @"quot": @"\"", @"apos": @"'"}[body];
+        }
+        [decoded appendString:character ?: [text substringWithRange:match.range]];
+        last = NSMaxRange(match.range);
+    }];
+    [decoded appendString:[text substringFromIndex:last]];
+    return decoded;
+}
+
+// The value of the first `marker"…"` in the page's bytes (an attribute's value
+// up to its closing quote), or `<title>…</title>` without " - YouTube".
+static NSString *YMCNValueAfter(NSData *page, NSString *marker, NSString *closing) {
+    NSData *start = [marker dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange found = [page rangeOfData:start options:0 range:NSMakeRange(0, page.length)];
+    if (found.location == NSNotFound) return nil;
+    NSUInteger from = NSMaxRange(found);
+    NSData *end = [closing dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange close = [page rangeOfData:end options:0 range:NSMakeRange(from, page.length - from)];
+    if (close.location == NSNotFound || close.location - from > 1000) return nil;
+    NSString *value = [[NSString alloc] initWithData:[page subdataWithRange:NSMakeRange(from, close.location - from)] encoding:NSUTF8StringEncoding];
+    value = [YMCNDecodeEntities(value ?: @"") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return value.length ? value : nil;
+}
+
+// The channel's name in what's come of its page so far: nil until it's there,
+// and `ended` once the page's <head> is over without it.
+static NSString *YMCNNameInPage(NSData *page, BOOL *ended) {
+    NSString *name = YMCNValueAfter(page, @"<meta property=\"og:title\" content=\"", @"\"")
+        ?: YMCNValueAfter(page, @"<meta name=\"title\" content=\"", @"\"");
+    if (name) return name;
+    NSData *headEnd = [@"</head>" dataUsingEncoding:NSUTF8StringEncoding];
+    if ([page rangeOfData:headEnd options:0 range:NSMakeRange(0, page.length)].location == NSNotFound) return nil;
+    *ended = YES;
+    NSString *title = YMCNValueAfter(page, @"<title>", @"</title>");
+    if ([title hasSuffix:@" - YouTube"]) title = [title substringToIndex:title.length - 10];
+    return title.length ? title : nil;
+}
+
+static void YMCNPumpPages(void);
+
+// Reads channel pages as they come in, on its own serial queue.
+@interface YMCNPageReader : NSObject <NSURLSessionDataDelegate>
+- (void)readChannel:(NSString *)channelID handle:(NSString *)handle;
+@end
+
+@implementation YMCNPageReader {
+    NSMutableDictionary<NSNumber *, NSMutableData *> *_pages;
+    NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *_channels; // task -> @[channel id, handle]
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _pages = [NSMutableDictionary dictionary];
+        _channels = [NSMutableDictionary dictionary];
+    }
+    return self;
+}
+
+- (void)readChannel:(NSString *)channelID handle:(NSString *)handle {
+    // channelID is validated to UC[A-Za-z0-9_-]{22}, so it needs no escaping.
+    NSURL *url = [NSURL URLWithString:[@"https://www.youtube.com/channel/" stringByAppendingString:channelID]];
+    NSURLSessionDataTask *task = [ymCNPageSession dataTaskWithURL:url];
+    _pages[@(task.taskIdentifier)] = [NSMutableData data];
+    _channels[@(task.taskIdentifier)] = @[channelID, handle];
+    [task resume];
+}
+
+- (void)finishTask:(NSURLSessionTask *)task name:(NSString *)name again:(BOOL)again {
+    NSNumber *key = @(task.taskIdentifier);
+    NSArray<NSString *> *channel = _channels[key];
+    NSUInteger bytes = _pages[key].length;
+    [_pages removeObjectForKey:key];
+    [_channels removeObjectForKey:key];
+    if (!channel) return;
+    static NSUInteger logged = 0;
+    if (logged < 12 && YMDiagIsArmed()) {
+        logged++;
+        NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 0;
+        YMDiagLog(@"Chat author @%@ (%@): %@ after %lu KB (status %ld)", channel[1], channel[0],
+            name ? [NSString stringWithFormat:@"“%@”", name] : @"no name", (unsigned long)(bytes / 1024), (long)status);
+    }
+    if (name.length) {
+        YMCNStoreName(channel[1], name);
+        YMCNHandleResolved(channel[1]);
+    }
+    @synchronized (ymCNLock) {
+        if (!name.length && again) [ymCNPageRequested removeObject:channel[0]];
+        if (ymCNPagesRunning) ymCNPagesRunning--;
+    }
+    YMCNPumpPages();
+}
+
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
+    NSMutableData *page = _pages[@(dataTask.taskIdentifier)];
+    if (!page) return;
+    [page appendData:data];
+    BOOL ended = NO;
+    NSString *name = YMCNNameInPage(page, &ended);
+    if (name || ended || page.length > kYMCNMaxPageBytes) {
+        [self finishTask:dataTask name:name again:NO];
+        [dataTask cancel];
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    NSMutableData *page = _pages[@(task.taskIdentifier)];
+    if (!page) return; // finished as the name came in
+    BOOL ended = NO;
+    NSString *name = error ? nil : YMCNNameInPage(page, &ended);
+    NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 0;
+    // Network or server trouble: another try later in the session.
+    [self finishTask:task name:name again:error != nil || status == 0 || status >= 500];
+}
+
+@end
+
+static YMCNPageReader *ymCNPageReader = nil;
+
+// Starts reading the newest waiting pages, a few at a time.
+static void YMCNPumpPages(void) {
+    NSMutableArray<NSArray<NSString *> *> *starting = [NSMutableArray array];
+    @synchronized (ymCNLock) {
+        while (ymCNPagesRunning < kYMCNMaxPagesRunning && ymCNPageWaiting.count) {
+            NSString *channelID = ymCNPageWaiting.lastObject;
+            [ymCNPageWaiting removeObjectAtIndex:ymCNPageWaiting.count - 1];
+            NSString *handle = ymCNChatHandles[channelID];
+            if (!handle) {
+                [ymCNPageRequested removeObject:channelID];
+                continue;
+            }
+            ymCNPagesRunning++;
+            [starting addObject:@[channelID, handle]];
+        }
+    }
+    for (NSArray<NSString *> *channel in starting) {
+        [ymCNPageQueue addOperationWithBlock:^{
+            [ymCNPageReader readChannel:channel[0] handle:channel[1]];
+        }];
+    }
+}
+
+static void YMCNLookUpChannel(NSString *channelID) {
+    @synchronized (ymCNLock) {
+        if ([ymCNPageRequested containsObject:channelID]) return;
+        [ymCNPageRequested addObject:channelID];
+        [ymCNPageWaiting addObject:channelID];
+        // Busy chat: the oldest waiting go (they're likely scrolled away).
+        while (ymCNPageWaiting.count > kYMCNMaxPagesWaiting) {
+            [ymCNPageRequested removeObject:ymCNPageWaiting.firstObject];
+            [ymCNPageWaiting removeObjectAtIndex:0];
+        }
+    }
+    YMCNPumpPages();
+}
+
+static NSString *YMCNChatChannel(NSString *handle) {
+    @synchronized (ymCNLock) {
+        return ymCNChatChannels[YMCNKey(handle)];
+    }
+}
+
+// A chat author seen (any thread): "@handle" (or without the "@") and their
+// channel id.
+void YMChannelNameNoteChatAuthor(NSString *handle, NSString *channelID) {
+    if (!ymCNChatEnabled || ![handle isKindOfClass:NSString.class] || !YMCNIsChannelID(channelID)) return;
+    handle = [handle stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([handle hasPrefix:@"@"]) handle = [handle substringFromIndex:1];
+    if (handle.length < 3 || handle.length > 30) return;
+    NSString *key = YMCNKey(handle);
+    @synchronized (ymCNLock) {
+        if ([ymCNChatChannels[key] isEqualToString:channelID]) return;
+        if (ymCNChatChannels.count >= kYMCNMaxChatAuthors) {
+            [ymCNChatChannels removeAllObjects];
+            [ymCNChatHandles removeAllObjects];
+        }
+        ymCNChatChannels[key] = channelID;
+        ymCNChatHandles[channelID] = key;
+    }
+}
+
 static void YMCNWaitForHandle(ELMTextNode *node, NSString *handle) {
     NSString *key = YMCNKey(handle);
     @synchronized (ymCNLock) {
@@ -342,12 +603,30 @@ static void YMCNWaitForHandle(ELMTextNode *node, NSString *handle) {
 // Main thread. Classifies the node, then shows the cached name or starts a
 // lookup that calls back here when it resolves.
 static void YMCNProcessTextNode(ELMTextNode *node) {
-    if (!node || !ymCNEnabled) return;
+    if (!node || !(ymCNEnabled || ymCNChatEnabled)) return;
     YMCNNodeState state = YMCNGetState(node);
-    if (state == YMCNNodeStateNotByline) return;
-
     NSAttributedString *text = node.attributedText;
     NSString *string = text.string;
+
+    // A chat author's name: its handle was noted from the chat.
+    if (ymCNChatEnabled && state != YMCNNodeStateByline) {
+        NSRange chatRange = YMCNChatHandleRange(string);
+        NSString *handle = chatRange.location == NSNotFound ? nil : [string substringWithRange:NSMakeRange(chatRange.location + 1, chatRange.length - 1)];
+        NSString *channelID = handle ? YMCNChatChannel(handle) : nil;
+        if (channelID) {
+            YMCNSetState(node, YMCNNodeStateChat);
+            if (YMCNCachedName(handle)) {
+                NSAttributedString *replaced = YMCNReplacedText(text, YES);
+                if (replaced) node.attributedText = replaced;
+                return;
+            }
+            YMCNWaitForHandle(node, handle);
+            YMCNLookUpChannel(channelID);
+            return;
+        }
+    }
+    if (!ymCNEnabled || state == YMCNNodeStateNotByline || state == YMCNNodeStateChat) return;
+
     NSRange range = YMCNHandleRange(string);
     if (range.location == NSNotFound) return; // not a byline, or it already shows the name
 
@@ -370,7 +649,7 @@ static void YMCNProcessTextNode(ELMTextNode *node) {
 
     NSString *handle = [string substringWithRange:NSMakeRange(range.location + 1, range.length - 1)];
     if (YMCNCachedName(handle)) {
-        NSAttributedString *replaced = YMCNReplacedText(text);
+        NSAttributedString *replaced = YMCNReplacedText(text, NO);
         if (replaced) node.attributedText = replaced;
         return;
     }
@@ -402,18 +681,21 @@ static void YMCNNoteImageURL(ELMImageNode *node, NSURL *url) {
 %hook ELMTextNode
 
 - (void)setAttributedText:(NSAttributedString *)text {
-    if (!ymCNEnabled || !YMCNStartsWithAt(text.string)) {
+    if (!(ymCNEnabled || ymCNChatEnabled) || !YMCNStartsWithAt(text.string)) {
         %orig;
         return;
     }
     YMCNNodeState state = YMCNGetState(self);
-    if (state == YMCNNodeStateByline) {
-        // Known byline getting new text: swap the name in before it's drawn.
-        NSAttributedString *replaced = YMCNReplacedText(text);
+    if (state == YMCNNodeStateByline || state == YMCNNodeStateChat) {
+        // Known byline or chat author getting new text: swap the name in
+        // before it's drawn.
+        NSAttributedString *replaced = YMCNReplacedText(text, state == YMCNNodeStateChat);
         if (replaced) {
             %orig(replaced);
             return;
         }
+        // A chat row reused for an author not looked up yet: classify afresh.
+        if (state == YMCNNodeStateChat) YMCNSetState(self, YMCNNodeStateUnknown);
     } else if (state != YMCNNodeStateUnknown) {
         // Ruled out with its old text: classify the new text afresh.
         YMCNSetState(self, YMCNNodeStateUnknown);
@@ -459,6 +741,7 @@ static void YMCNNoteImageURL(ELMImageNode *node, NSURL *url) {
 
 static void YMCNRefreshEnabled(void) {
     ymCNEnabled = IS_ENABLED(ShowChannelName);
+    ymCNChatEnabled = IS_ENABLED(ChatChannelNames);
 }
 
 %ctor {
@@ -467,11 +750,25 @@ static void YMCNRefreshEnabled(void) {
     ymCNRequestedVideos = [NSMutableSet set];
     ymCNWaiting = [NSMutableDictionary dictionary];
     ymCNImageWatchers = [NSMapTable weakToWeakObjectsMapTable];
+    ymCNChatChannels = [NSMutableDictionary dictionary];
+    ymCNChatHandles = [NSMutableDictionary dictionary];
+    ymCNPageWaiting = [NSMutableOrderedSet orderedSet];
+    ymCNPageRequested = [NSMutableSet set];
 
     NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     config.timeoutIntervalForRequest = 15;
     config.HTTPMaximumConnectionsPerHost = 4;
     ymCNSession = [NSURLSession sessionWithConfiguration:config];
+
+    // Channel pages: read as they come in (to stop at the name), one callback
+    // at a time.
+    ymCNPageQueue = [NSOperationQueue new];
+    ymCNPageQueue.maxConcurrentOperationCount = 1;
+    ymCNPageReader = [YMCNPageReader new];
+    NSURLSessionConfiguration *pageConfig = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    pageConfig.timeoutIntervalForRequest = 15;
+    pageConfig.HTTPMaximumConnectionsPerHost = kYMCNMaxPagesRunning;
+    ymCNPageSession = [NSURLSession sessionWithConfiguration:pageConfig delegate:ymCNPageReader delegateQueue:ymCNPageQueue];
 
     YMCNRefreshEnabled();
     [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
