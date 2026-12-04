@@ -871,6 +871,13 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
     [CATransaction commit];
 }
 
+// The player says it's paused (3 playing, 4 paused; others are loading,
+// stalled or ended, told by the video's time standing still).
+- (BOOL)ymPlayerPaused {
+    YTPlayerViewController *player = sYMChatPlayer;
+    return [player respondsToSelector:@selector(playerState)] && player.playerState == 4;
+}
+
 - (void)tick {
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval step = self.lastTick > 0 ? MIN(now - self.lastTick, 0.1) : 0;
@@ -880,7 +887,10 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
         return;
     }
     [self matchSize];
-    // While the video stands still (paused, loading), so do the comments.
+    // While the video stands still (paused, loading), so do the comments: at
+    // once when it's paused (also when ticking starts again, going into the
+    // mini player and back), else once its time stops moving (it moves in
+    // steps, so only after a moment).
     YTSingleVideoController *video = sYMChatPlayer.activeVideo;
     double mediaTime = [video respondsToSelector:@selector(currentVideoTime)] ? [video currentVideoTime].time : -1;
     if (mediaTime != self.lastMediaTime) {
@@ -890,7 +900,7 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
         self.lastMediaTime = mediaTime;
         self.mediaMovedAt = now;
     }
-    if (mediaTime < 0 || now - self.mediaMovedAt < 0.75) self.clock += step;
+    if (![self ymPlayerPaused] && (mediaTime < 0 || now - self.mediaMovedAt < 0.75)) self.clock += step;
 
     self.alpha = YMChatSetting(FlowingChatOpacity, 100, 10, 100) / 100.0;
     [self showHeard];
