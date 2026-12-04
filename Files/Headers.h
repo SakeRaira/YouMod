@@ -383,6 +383,10 @@
 #define LiveResumeConfirm @"YouModLiveResumeConfirm"
 #define LivePiPSkip @"YouModLivePiPSkip"
 #define FlowingChat @"YouModFlowingChat"
+#define FlowingChatHidden @"YouModFlowingChatHidden" // turned off with the player button
+#define FlowingChatSize @"YouModFlowingChatSize" // percent of the automatic letter size
+#define FlowingChatOpacity @"YouModFlowingChatOpacity" // percent
+#define FlowingChatDuration @"YouModFlowingChatDuration" // seconds to cross the video
 #define HideContentWarning @"YouModHideContentWarning"
 #define AutoFullScreen @"YouModAutoFullScreen"
 #define PortFull @"YouModPortraitFullscreen"

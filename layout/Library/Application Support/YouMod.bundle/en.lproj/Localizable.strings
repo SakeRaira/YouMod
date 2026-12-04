@@ -427,6 +427,13 @@
 "LIVE_PIP_SKIP_DESC" = "In picture in picture, the 10-second back and forward buttons work on live streams that can be rewound.";
 "FLOWING_CHAT" = "Flowing live chat";
 "FLOWING_CHAT_DESC" = "Shows live chat messages running across the video from right to left. Works for live streams and chat replays.";
+"FLOWING_CHAT_SIZE" = "Comment size";
+"FLOWING_CHAT_OPACITY" = "Comment opacity";
+"FLOWING_CHAT_DURATION" = "Comment display time";
+"FLOWING_CHAT_DURATION_DESC" = "Seconds each comment takes to cross the video. Shorter is faster. Every comment takes the same time, so long comments move faster than short ones.";
+"FLOWING_CHAT_BUTTON" = "Flowing chat";
+"FLOWING_CHAT_ON" = "Showing chat comments";
+"FLOWING_CHAT_OFF" = "Hiding chat comments";
 "HIDE_CONTENT_WARNING" = "Skip content warning";
 "HIDE_CONTENT_WARNING_DESC" = "Automatically skip the sensitive content warning alert in some vidoes.";
 "AUTO_FULLSCREEN" = "Auto fullscreen";

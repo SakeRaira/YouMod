@@ -13,11 +13,19 @@
 // The actions are protobuf messages carrying what they do as extensions
 // (addChatItemAction, replayChatItemAction). The item is either the classic
 // text message renderer or, now, an element (YouTube's server-built UI): its
-// compatibility options carry the message's id, and its text sits somewhere
-// in the element's data, which the app itself doesn't know the shape of. So
-// the element's strings are pulled out of its serialized bytes and the
-// message picked from them (and, with the diagnostics on, written down with
-// where they sit, to pin the message's place).
+// compatibility options carry the message's id, and its text sits in the
+// element's data, which the app itself doesn't know the shape of. So the
+// element's strings are pulled out of its serialized bytes, the message
+// being the one at its place in a text message's template (else picked).
+//
+// A live stream's messages are kept with when they came, and shown when the
+// video reaches that moment: as they come at the live edge, later when the
+// stream was rewound or paused (going by when the frame on screen was sent
+// out, against how far behind that runs at the live edge).
+//
+// Every comment takes the same time to cross the video, so a long one moves
+// faster (as on Niconico); a lane is taken only when the comment can't catch
+// up with the one ahead of it in the lane.
 
 @interface YCHLiveChatDataSource : NSObject
 - (id)delegate;
@@ -30,26 +38,43 @@
 @interface YCHLiveChatOverlayViewController : UIViewController
 @end
 
-@interface YMFlowingChatView : UIView
-@property (nonatomic, strong) NSMutableArray<NSNumber *> *laneFreeAt;
-@property (nonatomic, strong) NSMutableArray<NSString *> *pending;
-@property (nonatomic, strong) NSTimer *pendingTimer;
-@property (nonatomic, assign) CGSize laidOutSize;
-@property (nonatomic, copy) NSString *videoID;
-- (void)addComment:(NSString *)text;
-- (void)clear;
+@interface YTSingleVideoController (YouModFlowingChat)
+- (double)maximumSeekableMediaTime;
+- (YTSingleVideoTime *)currentVideoTime;
 @end
 
 static const void *kYMFlowingChatViewKey = &kYMFlowingChatViewKey;
-static const NSUInteger kYMChatMaxPending = 20;
-static const NSUInteger kYMChatMaxOnScreen = 60;
+static const NSUInteger kYMChatMaxPending = 30;
+static const NSUInteger kYMChatMaxOnScreen = 80;
 static const NSUInteger kYMChatMaxLength = 60;
-// Seconds a comment takes to cross the width of the video (plus its own width).
-static const NSTimeInterval kYMChatCrossTime = 5.0;
+// A comment waiting for a free lane longer than this (in its own time) goes.
+static const NSTimeInterval kYMChatMaxWait = 2.5;
+// Live messages kept for going back to.
+static const NSTimeInterval kYMChatKeepFor = 30 * 60;
+static const NSUInteger kYMChatMaxKept = 5000;
 
 // The watch page's player (its view gets the comments).
 static __weak YTPlayerViewController *sYMChatPlayer;
 static NSMutableOrderedSet<NSString *> *sYMChatSeenIDs;
+// The video whose chat was last heard from (for the player button).
+static NSString *sYMChatVideoID;
+
+#pragma mark - Settings
+
+static CGFloat YMChatSetting(NSString *key, CGFloat fallback, CGFloat min, CGFloat max) {
+    float value = [[NSUserDefaults standardUserDefaults] floatForKey:key];
+    if (value <= 0) return fallback;
+    return MAX(min, MIN(value, max));
+}
+
+// Seconds for a comment to cross the video.
+static CFTimeInterval YMChatDuration(void) {
+    return YMChatSetting(FlowingChatDuration, 4, 2, 10);
+}
+
+static BOOL YMChatShowing(void) {
+    return IS_ENABLED(FlowingChat) && !IS_ENABLED(FlowingChatHidden);
+}
 
 #pragma mark - Reading the actions
 
@@ -213,8 +238,9 @@ static BOOL YMChatIsNotMessage(NSString *text) {
     return (letter && digit) || mark;
 }
 
-// The message among an element's strings: the first left that doesn't hold
-// another one (a label reading out the name and the message, say).
+// The message among an element's strings, when it isn't where a text
+// message has it: the first left that doesn't hold another one (a label
+// reading out the name and the message, say).
 static NSString *YMChatElementPick(NSArray<NSArray<NSString *> *> *strings, NSSet<NSString *> *known) {
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
     for (NSArray<NSString *> *entry in strings) {
@@ -256,6 +282,15 @@ static NSString *YMChatOneLine(NSString *text, NSUInteger limit) {
     return text.length > limit ? [[text substringToIndex:limit] stringByAppendingString:@"…"] : text;
 }
 
+// A message as shown: one line, without the stand-ins for pictures.
+static NSString *YMChatClean(NSString *text) {
+    if (!text.length) return nil;
+    text = [text stringByReplacingOccurrencesOfString:@"￼" withString:@""];
+    text = YMChatOneLine(text, NSUIntegerMax);
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return text.length ? text : nil;
+}
+
 // The add-item action of a command, an extension (field 117298952): first by
 // YouTube's own lookup by field number (what reads the menu extensions in
 // Player.x), then by the generated accessors.
@@ -273,6 +308,12 @@ static NSString *YMChatFirstMatch(NSString *pattern, NSString *text) {
     return match.numberOfRanges > 1 ? [text substringWithRange:[match rangeAtIndex:1]] : nil;
 }
 
+// Where things sit in an element's strings (field numbers): the template's
+// name, and in a text message's template the author and the message.
+static NSString *const kYMChatTemplatePath = @".172035250.1";
+static NSString *const kYMChatAuthorPath = @".338620094.1.10.2.1";
+static NSString *const kYMChatTextPath = @".338620094.1.10.3.1";
+
 // The message in an add-item action: @{id, text, usec}, any of them possibly
 // missing; nil if the action adds no message.
 static NSDictionary *YMChatReadMessage(id action) {
@@ -288,8 +329,8 @@ static NSDictionary *YMChatReadMessage(id action) {
     if (renderer) {
         NSString *messageID = YMChatField(renderer, @"id_p");
         if ([messageID isKindOfClass:NSString.class] && messageID.length) message[@"id"] = messageID;
-        NSString *text = YMChatText(YMChatField(renderer, @"message"));
-        if (text.length) message[@"text"] = text;
+        NSString *text = YMChatClean(YMChatText(YMChatField(renderer, @"message")));
+        if (text) message[@"text"] = text;
         uint64_t usec = YMChatTimestampUsec(renderer);
         if (usec) message[@"usec"] = @(usec);
         return message;
@@ -301,13 +342,13 @@ static NSDictionary *YMChatReadMessage(id action) {
     NSMutableSet<NSString *> *known = [NSMutableSet set];
     id element = YMChatField(item, @"elementRenderer");
     id strung = element;
-    NSString *messageID = nil, *authorID = nil, *description = nil;
+    NSString *messageID = nil, *authorID = nil;
     if (element) {
         id options = YMChatField(element, @"compatibilityOptions");
         messageID = YMChatField(options, @"liveChatId");
         authorID = YMChatField(options, @"liveChatAuthorExternalChannelId");
     } else {
-        description = [action description];
+        NSString *description = [action description];
         if (![description containsString:@"AddChatItemAction"] && ![description containsString:@"addChatItemAction"]) return nil;
         strung = action;
         messageID = YMChatFirstMatch(@"live_chat_id: \"([^\"]+)\"", description);
@@ -318,18 +359,31 @@ static NSDictionary *YMChatReadMessage(id action) {
         [known addObject:messageID];
     }
     if ([authorID isKindOfClass:NSString.class] && authorID.length) [known addObject:authorID];
-    NSArray<NSArray<NSString *> *> *strings = YMChatElementStrings(strung);
-    NSString *text = YMChatElementPick(strings, known);
-    if (text.length) message[@"text"] = text;
 
-    if (YMDiagIsArmed() && sYMChatDumps < 2) {
+    NSArray<NSArray<NSString *> *> *strings = YMChatElementStrings(strung);
+    NSString *template = nil, *author = nil, *text = nil;
+    for (NSArray<NSString *> *entry in strings) {
+        NSString *path = entry[0];
+        if (!template && [path hasSuffix:kYMChatTemplatePath]) template = entry[1];
+        else if (!author && [path hasSuffix:kYMChatAuthorPath]) author = entry[1];
+        else if (!text && [path hasSuffix:kYMChatTextPath]) text = entry[1];
+    }
+    BOOL textMessage = [template hasPrefix:@"live_chat_text_message"];
+    if (!textMessage || !text) {
+        NSString *name = [author stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (name.length) [known addObject:name];
+        text = YMChatElementPick(strings, known);
+    }
+    text = YMChatClean(text);
+    if (text) message[@"text"] = text;
+
+    // Other kinds of items (Super Chats, memberships…), to learn their shape.
+    if (YMDiagIsArmed() && !textMessage && sYMChatDumps < 3) {
         sYMChatDumps++;
         NSMutableArray<NSString *> *listed = [NSMutableArray array];
         for (NSArray<NSString *> *entry in strings) [listed addObject:[NSString stringWithFormat:@"%@=“%@”", entry[0], YMChatOneLine(entry[1], 120)]];
-        YMDiagLog(@"Chat element %lu (add %@, item %@, element %@) picked “%@” id %@ from %lu strings: %@", (unsigned long)sYMChatDumps,
-            add ? NSStringFromClass([add class]) : @"-", item ? NSStringFromClass([item class]) : @"-", element ? NSStringFromClass([element class]) : @"- (read the whole command)",
-            text ?: @"(nothing)", messageID ?: @"-", (unsigned long)strings.count, [listed componentsJoinedByString:@" | "]);
-        YMDiagLog(@"Chat element %lu as it reads: %@", (unsigned long)sYMChatDumps, YMChatOneLine(description ?: [element description], 6000));
+        YMDiagLog(@"Chat item “%@” (element %@) picked “%@” from %lu strings: %@", template ?: @"?", element ? @"read" : @"not reached",
+            text ?: @"(nothing)", (unsigned long)strings.count, [listed componentsJoinedByString:@" | "]);
     }
     return message;
 }
@@ -359,6 +413,56 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
 
 #pragma mark - The view
 
+@interface YMChatComment : NSObject
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic, strong) CALayer *layer;
+@property (nonatomic, assign) CGFloat width;
+@property (nonatomic, assign) CGFloat fontSize;       // drawn at
+@property (nonatomic, assign) NSInteger lane;
+@property (nonatomic, assign) CFTimeInterval start;   // on the view's clock
+@property (nonatomic, assign) CFTimeInterval duration;
+@end
+
+@implementation YMChatComment
+@end
+
+@class YMFlowingChatView;
+
+// The display link's target, so the link doesn't keep the view.
+@interface YMChatTicker : NSObject
+@property (nonatomic, weak) YMFlowingChatView *view;
+@end
+
+@interface YMFlowingChatView : UIView
+@property (nonatomic, strong) NSMutableArray<YMChatComment *> *comments;
+@property (nonatomic, strong) NSMutableArray<YMChatComment *> *pending;
+// Live: @[text, @(when it came)], oldest first, and how far they're shown.
+@property (nonatomic, strong) NSMutableArray<NSArray *> *heard;
+@property (nonatomic, assign) CFAbsoluteTime shownUpTo;
+@property (nonatomic, assign) double liveLag;          // the least the frame on screen ran behind
+@property (nonatomic, strong) CADisplayLink *link;
+// The comments' own time: it stands still while the video is paused.
+@property (nonatomic, assign) CFTimeInterval clock;
+@property (nonatomic, assign) CFTimeInterval lastTick;
+@property (nonatomic, assign) double lastMediaTime;
+@property (nonatomic, assign) CFTimeInterval mediaMovedAt;
+@property (nonatomic, assign) CGSize laidOutSize;
+@property (nonatomic, copy) NSString *videoID;
+- (void)addComment:(NSString *)text;
+- (void)addLiveComment:(NSString *)text cameAt:(CFAbsoluteTime)time;
+- (double)liveDelay;
+- (void)tick;
+- (void)clear;
+@end
+
+@implementation YMChatTicker
+- (void)tick:(CADisplayLink *)link {
+    YMFlowingChatView *view = self.view;
+    if (view) [view tick];
+    else [link invalidate];
+}
+@end
+
 @implementation YMFlowingChatView
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -368,15 +472,23 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
         self.clipsToBounds = YES;
         self.backgroundColor = UIColor.clearColor;
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        _laneFreeAt = [NSMutableArray array];
+        _comments = [NSMutableArray array];
         _pending = [NSMutableArray array];
+        _heard = [NSMutableArray array];
+        _liveLag = -1;
         _laidOutSize = frame.size;
     }
     return self;
 }
 
 - (void)dealloc {
-    [_pendingTimer invalidate];
+    [_link invalidate];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (!self.window) [self ymStopTicking];
+    else [self ymStartTicking];
 }
 
 - (void)layoutSubviews {
@@ -384,99 +496,284 @@ static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *mess
     [self matchSize];
 }
 
-// The comments on screen were placed for the old size (rotation, full screen).
-- (void)matchSize {
-    if (CGSizeEqualToSize(self.bounds.size, self.laidOutSize)) return;
-    self.laidOutSize = self.bounds.size;
-    [self clearScreen];
+#pragma mark Sizes
+
+- (CGFloat)commentFontSize {
+    CGFloat automatic = MIN(MAX(round(self.bounds.size.height / 12.0), 14.0), 28.0);
+    return round(automatic * YMChatSetting(FlowingChatSize, 100, 50, 200) / 100.0);
 }
 
-- (void)clearScreen {
-    for (UIView *view in [self.subviews copy]) {
-        [view.layer removeAllAnimations];
-        [view removeFromSuperview];
+- (CGFloat)laneHeight {
+    return ceil([UIFont boldSystemFontOfSize:[self commentFontSize]].lineHeight * 1.15);
+}
+
+- (NSInteger)laneCount {
+    return MAX(1, (NSInteger)floor((self.bounds.size.height - 8.0) / [self laneHeight]));
+}
+
+// The comments on screen follow a new size (rotation, full screen): drawn
+// again for its letter size, carrying on from where they were along the way.
+- (void)matchSize {
+    CGSize size = self.bounds.size;
+    if (CGSizeEqualToSize(size, self.laidOutSize)) return;
+    self.laidOutSize = size;
+    CGFloat fontSize = [self commentFontSize];
+    NSInteger lanes = [self laneCount];
+    for (YMChatComment *comment in self.comments) {
+        if (comment.fontSize != fontSize) [self drawComment:comment];
+        if (comment.lane >= lanes) comment.lane %= lanes;
     }
-    [self.laneFreeAt removeAllObjects];
+    [self moveComments];
+}
+
+#pragma mark Drawing
+
+// White letters with a dark edge drawn under them, so where the letters'
+// strokes overlap the edge doesn't cross them.
+- (void)drawComment:(YMChatComment *)comment {
+    CGFloat fontSize = [self commentFontSize];
+    UIFont *font = [UIFont boldSystemFontOfSize:fontSize];
+    CGFloat edge = MAX(2.0, round(fontSize * 0.16));
+    NSDictionary *fill = @{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor};
+    NSDictionary *stroke = @{
+        NSFontAttributeName: font,
+        NSStrokeColorAttributeName: [UIColor colorWithWhite:0 alpha:0.75],
+        NSStrokeWidthAttributeName: @(edge / fontSize * 100.0),
+    };
+    CGSize textSize = [comment.text sizeWithAttributes:fill];
+    CGFloat pad = ceil(edge / 2.0) + 1.0;
+    CGSize imageSize = CGSizeMake(ceil(textSize.width) + pad * 2.0, ceil(textSize.height) + pad * 2.0);
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:imageSize];
+    NSString *text = comment.text;
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGContextSetLineJoin(context.CGContext, kCGLineJoinRound);
+        CGPoint origin = CGPointMake(pad, pad);
+        [text drawAtPoint:origin withAttributes:stroke];
+        [text drawAtPoint:origin withAttributes:fill];
+    }];
+    if (!comment.layer) comment.layer = [CALayer layer];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    comment.layer.contents = (__bridge id)image.CGImage;
+    comment.layer.contentsScale = image.scale;
+    comment.layer.bounds = CGRectMake(0, 0, imageSize.width, imageSize.height);
+    [CATransaction commit];
+    comment.width = imageSize.width;
+    comment.fontSize = fontSize;
+}
+
+#pragma mark Lanes
+
+// Whether `comment`, starting now, stays behind `ahead` (in the same lane)
+// until `ahead` is gone: `ahead` has cleared the right edge, and `comment`'s
+// front hasn't reached the left edge by the time `ahead` has left it.
+- (BOOL)comment:(YMChatComment *)comment canFollow:(YMChatComment *)ahead {
+    CGFloat width = self.bounds.size.width;
+    CFTimeInterval now = self.clock;
+    double aheadSpeed = (width + ahead.width) / ahead.duration;
+    double aheadTail = width - aheadSpeed * (now - ahead.start) + ahead.width;
+    if (aheadTail > width - comment.fontSize) return NO;
+    CFTimeInterval aheadEnd = ahead.start + ahead.duration;
+    if (aheadEnd <= now) return YES;
+    double speed = (width + comment.width) / comment.duration;
+    return width - speed * (aheadEnd - now) >= 0;
+}
+
+- (NSInteger)laneFor:(YMChatComment *)comment {
+    NSInteger lanes = [self laneCount];
+    NSMutableArray *last = [NSMutableArray arrayWithCapacity:lanes];
+    for (NSInteger i = 0; i < lanes; i++) [last addObject:NSNull.null];
+    for (YMChatComment *each in self.comments) {
+        if (each.lane < lanes) last[each.lane] = each;   // latest started last
+    }
+    for (NSInteger i = 0; i < lanes; i++) {
+        if (last[i] == NSNull.null || [self comment:comment canFollow:last[i]]) return i;
+    }
+    return -1;
+}
+
+#pragma mark Adding
+
+- (void)queueText:(NSString *)text {
+    if (text.length > kYMChatMaxLength) text = [[text substringToIndex:kYMChatMaxLength] stringByAppendingString:@"…"];
+    YMChatComment *comment = [[YMChatComment alloc] init];
+    comment.text = text;
+    comment.start = self.clock;   // when it was queued, until it starts
+    [self drawComment:comment];
+    [self.pending addObject:comment];
+    // Too many at once (a burst after a seek, a busy chat): the oldest go.
+    while (self.pending.count > kYMChatMaxPending) [self.pending removeObjectAtIndex:0];
+}
+
+- (void)addComment:(NSString *)text {
+    [self queueText:text];
+    [self ymStartTicking];
+}
+
+- (void)addLiveComment:(NSString *)text cameAt:(CFAbsoluteTime)time {
+    [self.heard addObject:@[text, @(time)]];
+    while (self.heard.count > kYMChatMaxKept || (self.heard.count && time - [self.heard[0][1] doubleValue] > kYMChatKeepFor)) [self.heard removeObjectAtIndex:0];
+    [self ymStartTicking];
+}
+
+// The first live message that came after `time`.
+- (NSUInteger)heardIndexAfter:(CFAbsoluteTime)time {
+    NSUInteger low = 0, high = self.heard.count;
+    while (low < high) {
+        NSUInteger middle = (low + high) / 2;
+        if ([self.heard[middle][1] doubleValue] <= time) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
+// How many seconds behind the live edge the video is (0 at the live edge).
+// The frame on screen says when it was sent out; at the live edge it runs a
+// few seconds behind anyway, the least seen being taken as that, give or
+// take a few seconds (taken off evenly, so the delay never jumps).
+- (double)liveDelay {
+    YTSingleVideoController *video = sYMChatPlayer.activeVideo;
+    if (![video respondsToSelector:@selector(currentVideoTime)]) return 0;
+    YTSingleVideoTime *frame = [video currentVideoTime];
+    double behind = -1, tolerance = 3.0;
+    if ([frame respondsToSelector:@selector(ingestionWallTime)] && frame.ingestionWallTime > 1e9) {
+        behind = NSDate.date.timeIntervalSince1970 - frame.ingestionWallTime;
+    } else if ([video respondsToSelector:@selector(maximumSeekableMediaTime)]) {
+        double edge = [video maximumSeekableMediaTime];
+        if (edge > 1) behind = edge - frame.time;
+        tolerance = 6.0;
+    }
+    if (behind < 0) return 0;
+    if (self.liveLag < 0 || behind < self.liveLag) self.liveLag = behind;
+    return MAX(0.0, behind - self.liveLag - tolerance);
+}
+
+// Live messages whose moment the video has reached go up.
+- (void)showHeard {
+    if (!self.heard.count) return;
+    CFAbsoluteTime target = CFAbsoluteTimeGetCurrent() - [self liveDelay];
+    if (target < self.shownUpTo - 1.0) {
+        // Went back: what's on screen is from later.
+        [self clearScreen];
+        [self.pending removeAllObjects];
+        self.shownUpTo = target;
+        return;
+    }
+    // Came back to the live edge or skipped ahead: just the last moments.
+    if (target - self.shownUpTo > 3.0) self.shownUpTo = target - 3.0;
+    for (NSUInteger i = [self heardIndexAfter:self.shownUpTo]; i < self.heard.count; i++) {
+        NSArray *entry = self.heard[i];
+        if ([entry[1] doubleValue] > target) break;
+        [self queueText:entry[0]];
+    }
+    self.shownUpTo = MAX(self.shownUpTo, target);
+}
+
+- (BOOL)hasHeardToShow {
+    return self.heard.count && [self.heard.lastObject[1] doubleValue] > self.shownUpTo;
+}
+
+// Starts what's waiting, in order, while lanes are free.
+- (void)launchPending {
+    while (self.pending.count) {
+        YMChatComment *comment = self.pending.firstObject;
+        if (self.clock - comment.start > kYMChatMaxWait) {
+            [self.pending removeObjectAtIndex:0];
+            continue;
+        }
+        if (self.comments.count >= kYMChatMaxOnScreen) return;
+        if (comment.fontSize != [self commentFontSize]) [self drawComment:comment];
+        comment.duration = YMChatDuration();
+        NSInteger lane = [self laneFor:comment];
+        if (lane < 0) return;
+        [self.pending removeObjectAtIndex:0];
+        comment.lane = lane;
+        comment.start = self.clock;
+        [self.comments addObject:comment];
+        [self.layer addSublayer:comment.layer];
+    }
+}
+
+#pragma mark Moving
+
+- (void)moveComments {
+    CGFloat width = self.bounds.size.width;
+    CGFloat laneHeight = [self laneHeight];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (YMChatComment *comment in [self.comments copy]) {
+        double progress = (self.clock - comment.start) / comment.duration;
+        if (progress >= 1.0) {
+            [comment.layer removeFromSuperlayer];
+            [self.comments removeObject:comment];
+            continue;
+        }
+        CGFloat x = width - (width + comment.width) * MAX(0.0, progress);
+        CGFloat y = 4.0 + comment.lane * laneHeight + laneHeight / 2.0;
+        comment.layer.position = CGPointMake(x + comment.width / 2.0, y);
+    }
+    [CATransaction commit];
+}
+
+- (void)tick {
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval step = self.lastTick > 0 ? MIN(now - self.lastTick, 0.1) : 0;
+    self.lastTick = now;
+    if (!self.window || self.hidden) {
+        [self ymStopTicking];
+        return;
+    }
+    [self matchSize];
+    // While the video stands still (paused, loading), so do the comments.
+    YTSingleVideoController *video = sYMChatPlayer.activeVideo;
+    double mediaTime = [video respondsToSelector:@selector(currentVideoTime)] ? [video currentVideoTime].time : -1;
+    if (mediaTime != self.lastMediaTime) {
+        // A replay sought elsewhere: what's on screen is from another moment
+        // (a live stream's going back is told by showHeard).
+        if (!self.heard.count && mediaTime >= 0 && self.lastMediaTime > 0 && fabs(mediaTime - self.lastMediaTime) > 2.0) [self clearScreen];
+        self.lastMediaTime = mediaTime;
+        self.mediaMovedAt = now;
+    }
+    if (mediaTime < 0 || now - self.mediaMovedAt < 0.75) self.clock += step;
+
+    self.alpha = YMChatSetting(FlowingChatOpacity, 100, 10, 100) / 100.0;
+    [self showHeard];
+    [self launchPending];
+    [self moveComments];
+    if (!self.comments.count && !self.pending.count && ![self hasHeardToShow]) [self ymStopTicking];
+}
+
+- (void)ymStartTicking {
+    if (self.link || !self.window || self.hidden) return;
+    if (!self.comments.count && !self.pending.count && ![self hasHeardToShow]) return;
+    YMChatTicker *ticker = [[YMChatTicker alloc] init];
+    ticker.view = self;
+    self.link = [CADisplayLink displayLinkWithTarget:ticker selector:@selector(tick:)];
+    self.link.preferredFramesPerSecond = 60;
+    self.lastTick = 0;
+    self.mediaMovedAt = CACurrentMediaTime();
+    [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (void)ymStopTicking {
+    [self.link invalidate];
+    self.link = nil;
+}
+
+#pragma mark Clearing
+
+- (void)clearScreen {
+    for (YMChatComment *comment in self.comments) [comment.layer removeFromSuperlayer];
+    [self.comments removeAllObjects];
 }
 
 - (void)clear {
     [self clearScreen];
     [self.pending removeAllObjects];
-    [self.pendingTimer invalidate];
-    self.pendingTimer = nil;
-}
-
-- (CGFloat)fontSize {
-    return MIN(MAX(round(self.bounds.size.height / 12.0), 14.0), 28.0);
-}
-
-- (void)addComment:(NSString *)text {
-    [self.pending addObject:text];
-    // Too many at once (a burst after a seek, a busy chat): the oldest go.
-    while (self.pending.count > kYMChatMaxPending) [self.pending removeObjectAtIndex:0];
-    [self launchPending];
-}
-
-- (void)launchPending {
-    while (self.pending.count && [self launch:self.pending.firstObject]) [self.pending removeObjectAtIndex:0];
-    if (!self.pending.count) {
-        [self.pendingTimer invalidate];
-        self.pendingTimer = nil;
-    } else if (!self.pendingTimer) {
-        __weak YMFlowingChatView *weakSelf = self;
-        self.pendingTimer = [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
-            YMFlowingChatView *view = weakSelf;
-            if (!view) [timer invalidate];
-            else [view launchPending];
-        }];
-    }
-}
-
-// Starts a comment in the topmost lane that's free. NO: none is, try later.
-// (Every comment moves at the same speed, so one never catches up with the
-// one ahead of it in its lane.)
-- (BOOL)launch:(NSString *)text {
-    [self matchSize];
-    CGSize size = self.bounds.size;
-    if (size.width < 1 || size.height < 1 || self.hidden || !self.window) return YES;
-    if (self.subviews.count >= kYMChatMaxOnScreen) return NO;
-    CGFloat fontSize = [self fontSize];
-    UIFont *font = [UIFont boldSystemFontOfSize:fontSize];
-    CGFloat lineHeight = ceil(font.lineHeight * 1.15);
-    NSInteger lanes = MAX(1, (NSInteger)floor((size.height - 8.0) / lineHeight));
-    while ((NSInteger)self.laneFreeAt.count < lanes) [self.laneFreeAt addObject:@0];
-    CFTimeInterval now = CACurrentMediaTime();
-    NSInteger lane = -1;
-    for (NSInteger i = 0; i < lanes; i++) {
-        if (self.laneFreeAt[i].doubleValue <= now) {
-            lane = i;
-            break;
-        }
-    }
-    if (lane < 0) return NO;
-
-    if (text.length > kYMChatMaxLength) text = [[text substringToIndex:kYMChatMaxLength] stringByAppendingString:@"…"];
-    UILabel *label = [[UILabel alloc] init];
-    label.attributedText = [[NSAttributedString alloc] initWithString:text attributes:@{
-        NSFontAttributeName: font,
-        NSForegroundColorAttributeName: UIColor.whiteColor,
-        NSStrokeColorAttributeName: [UIColor colorWithWhite:0 alpha:0.8],
-        NSStrokeWidthAttributeName: @(-3.0),
-    }];
-    [label sizeToFit];
-    CGFloat width = ceil(label.bounds.size.width) + 4.0;
-    CGFloat speed = size.width / kYMChatCrossTime;
-    CGFloat y = 4.0 + lane * lineHeight;
-    label.frame = CGRectMake(size.width, y, width, lineHeight);
-    [self addSubview:label];
-    // The lane is free again once this one's tail is a gap away from the edge.
-    self.laneFreeAt[lane] = @(now + (width + fontSize) / speed);
-    [UIView animateWithDuration:(size.width + width) / speed delay:0 options:UIViewAnimationOptionCurveLinear animations:^{
-        label.frame = CGRectMake(-width, y, width, lineHeight);
-    } completion:^(__unused BOOL finished) {
-        [label removeFromSuperview];
-    }];
-    return YES;
+    [self.heard removeAllObjects];
+    self.shownUpTo = 0;
+    self.liveLag = -1;
+    [self ymStopTicking];
 }
 
 @end
@@ -511,7 +808,8 @@ static YMFlowingChatView *YMChatViewNow(NSString **why) {
     BOOL small = playerView.bounds.size.width < 300.0;
     BOOL ad = [player respondsToSelector:@selector(isPlayingAd)] && player.isPlayingAd;
     if (small || ad || !playerView.window) {
-        if (!view.hidden) [view clear];
+        // Off screen for a moment (going full screen and back) keeps them.
+        if (!view.hidden && (small || ad)) [view clear];
         view.hidden = YES;
         *why = small ? @"mini player" : ad ? @"ad" : @"player not on screen";
         return nil;
@@ -527,14 +825,19 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
     static NSHashTable *sources;
     if (!sources) sources = [NSHashTable weakObjectsHashTable];
     [sources addObject:source];
+    NSString *playing = sYMChatPlayer.currentVideoID;
+    if (playing.length) sYMChatVideoID = playing;
 
     NSMutableArray<NSDictionary *> *messages = [NSMutableArray array];
     YMChatCollect(actions, messages, &counts, 0);
     BOOL replay = [source respondsToSelector:@selector(chatReplayEnabled)] && [source chatReplayEnabled];
     uint64_t nowUsec = (uint64_t)(NSDate.date.timeIntervalSince1970 * 1e6);
+    CFAbsoluteTime came = CFAbsoluteTimeGetCurrent();
     NSString *why = nil;
     YMFlowingChatView *view = nil;
-    if (IS_ENABLED(FlowingChat) && messages.count) view = YMChatViewNow(&why);
+    if (!IS_ENABLED(FlowingChat)) why = @"switch off";
+    else if (IS_ENABLED(FlowingChatHidden)) why = @"hidden with the button";
+    else if (messages.count) view = YMChatViewNow(&why);
 
     for (NSDictionary *message in messages) {
         counts.messages++;
@@ -561,7 +864,8 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
         }
         sYMChatLastText = text;
         if (!view) continue;
-        [view addComment:text];
+        if (replay) [view addComment:text];
+        else [view addLiveComment:text cameAt:came];
         counts.shown++;
     }
 
@@ -574,13 +878,46 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
         id delegate = [each respondsToSelector:@selector(delegate)] ? [each delegate] : nil;
         [names addObject:[NSString stringWithFormat:@"%p for %@", each, delegate ? NSStringFromClass([delegate class]) : @"nothing"]];
     }
-    YMDiagLog(@"Chat %@: %lu actions, %lu messages, %lu shown, %lu seen twice, %lu old, %lu without text, %lu other · last “%@” · sources %@ · %@",
+    NSString *timing = @"";
+    if (view && !replay) timing = [NSString stringWithFormat:@" · %.1fs behind live (lag %.1fs), %lu kept", [view liveDelay], view.liveLag, (unsigned long)view.heard.count];
+    YMDiagLog(@"Chat %@: %lu actions, %lu messages, %lu shown, %lu seen twice, %lu old, %lu without text, %lu other · last “%@” · sources %@ · %@%@",
         replay ? @"replay" : @"live", (unsigned long)counts.actions, (unsigned long)counts.messages, (unsigned long)counts.shown,
         (unsigned long)counts.repeats, (unsigned long)counts.old, (unsigned long)counts.noText, (unsigned long)counts.unread,
-        YMChatOneLine(sYMChatLastText, 60), [names componentsJoinedByString:@", "],
-        !IS_ENABLED(FlowingChat) ? @"switch off" : why ?: @"on the player");
+        YMChatOneLine(sYMChatLastText, 60), [names componentsJoinedByString:@", "], why ?: @"on the player", timing);
     counts = (YMChatCounts){0};
     [sources removeAllObjects];
+}
+
+#pragma mark - The player button
+
+static NSString *YMChatButtonSymbol(void) {
+    return IS_ENABLED(FlowingChatHidden) ? @"text.bubble" : @"text.bubble.fill";
+}
+
+static void YMChatRegisterButton(void) {
+    YMOverlayButtonSpec *spec = [[YMOverlayButtonSpec alloc] init];
+    spec.identifier = @"flowingchat.toggle";
+    spec.symbolName = YMChatButtonSymbol();
+    spec.settingsSymbolName = @"text.bubble";
+    spec.displayName = LOC(@"FLOWING_CHAT_BUTTON");
+    spec.sortOrder = 150;
+    // On videos whose chat is coming in.
+    spec.isVisible = ^BOOL(YTPlayerViewController *player) {
+        if (!IS_ENABLED(FlowingChat) || !YMIsOverlayButtonEnabled(@"flowingchat.toggle")) return NO;
+        NSString *videoID = player.currentVideoID;
+        return videoID.length && [videoID isEqualToString:sYMChatVideoID];
+    };
+    __weak YMOverlayButtonSpec *weakSpec = spec;
+    spec.onTap = ^(YTPlayerViewController *player, YTQTMButton *button) {
+        BOOL hidden = !IS_ENABLED(FlowingChatHidden);
+        [[NSUserDefaults standardUserDefaults] setBool:hidden forKey:FlowingChatHidden];
+        weakSpec.symbolName = YMChatButtonSymbol();
+        [YMOverlayHelpers setOverlayButtonIcon:button symbolName:YMChatButtonSymbol()];
+        YMFlowingChatView *view = objc_getAssociatedObject(player.playerView, kYMFlowingChatViewKey);
+        if (hidden) [view clear];
+        YouModShowPill(LOC(hidden ? @"FLOWING_CHAT_OFF" : @"FLOWING_CHAT_ON"), YES);
+    };
+    YMRegisterOverlayButton(spec);
 }
 
 #pragma mark - Hooks
@@ -654,4 +991,5 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 %ctor {
     sYMChatSeenIDs = [NSMutableOrderedSet orderedSet];
     %init;
+    YMChatRegisterButton();
 }

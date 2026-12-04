@@ -406,7 +406,7 @@ static NSString *YMFormattedSliderValue(NSString *key, float value) {
         if ([number hasSuffix:@"."]) number = [number substringToIndex:number.length - 1];
         return [number stringByAppendingString:@"x"];
     }
-    if ([key isEqualToString:WallpaperOpacity]) {
+    if ([key isEqualToString:WallpaperOpacity] || [key isEqualToString:FlowingChatSize] || [key isEqualToString:FlowingChatOpacity]) {
         return [NSString stringWithFormat:@"%.0f%%", value];
     }
     NSDateComponentsFormatter *formatter = [[NSDateComponentsFormatter alloc] init];

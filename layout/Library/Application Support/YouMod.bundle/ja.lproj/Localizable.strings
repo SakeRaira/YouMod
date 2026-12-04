@@ -427,6 +427,13 @@
 "LIVE_PIP_SKIP_DESC" = "巻き戻して見られるライブでは、PiPの10秒戻し・10秒送りのボタンを押せるようにします。";
 "FLOWING_CHAT" = "ライブチャットを流す";
 "FLOWING_CHAT_DESC" = "ライブ配信やアーカイブのチャットを、動画の上で右から左へ流します。";
+"FLOWING_CHAT_SIZE" = "コメントの大きさ";
+"FLOWING_CHAT_OPACITY" = "コメントの不透明度";
+"FLOWING_CHAT_DURATION" = "コメントが流れる時間";
+"FLOWING_CHAT_DURATION_DESC" = "1件のコメントが右端から左端まで流れる秒数。短いほど速く流れます。どのコメントも同じ時間で流れるので、長いコメントほど速く動きます。";
+"FLOWING_CHAT_BUTTON" = "コメント表示";
+"FLOWING_CHAT_ON" = "コメントを表示します";
+"FLOWING_CHAT_OFF" = "コメントを非表示にします";
 "HIDE_CONTENT_WARNING" = "コンテンツの警告をスキップ";
 "HIDE_CONTENT_WARNING_DESC" = "一部の動画で表示される、センシティブなコンテンツの警告を自動でスキップします。";
 "AUTO_FULLSCREEN" = "自動で全画面";
