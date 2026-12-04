@@ -10,7 +10,8 @@
 // seeking carry over. The chat under the player and the chat overlay on the
 // player each have their own data source, so messages are seen once by id.
 // A replay's chat, which YouTube starts only with its panel, is started
-// without it by a data source of our own.
+// without it by a data source of our own. What a replay's chat hands over as
+// it starts (said before that moment in the video) doesn't flow.
 //
 // The actions are protobuf messages carrying what they do as extensions
 // (addChatItemAction, replayChatItemAction). The item is either the classic
@@ -1767,7 +1768,8 @@ static YMFlowingChatView *YMChatViewNow(NSString **why) {
     return view;
 }
 
-// history: what a live chat hands over first, what was said before it opened.
+// history: what a chat hands over first, what was said before it opened (for
+// a replay, before the moment in the video it opened at).
 static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL history) {
     static YMChatCounts counts;
     static CFTimeInterval lastLog;
@@ -1808,6 +1810,13 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
         // Its pictures loaded ahead, to be in by the time it goes up.
         NSArray<NSString *> *pictures = message[@"pictures"];
         if (replay) {
+            // What a replay's chat hands over first (as it starts, its panel
+            // being opened, say) was said before this moment in the video:
+            // gone by already, flowed or not, so it doesn't go up now.
+            if (history) {
+                counts.history++;
+                continue;
+            }
             for (NSString *url in pictures) YMChatLoadPicture(url);
             [view addComment:text pictures:pictures color:message[@"color"]];
             counts.shown++;
