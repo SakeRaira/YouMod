@@ -72,10 +72,6 @@ static CFTimeInterval YMChatDuration(void) {
     return YMChatSetting(FlowingChatDuration, 4, 2, 10);
 }
 
-static BOOL YMChatShowing(void) {
-    return IS_ENABLED(FlowingChat) && !IS_ENABLED(FlowingChatHidden);
-}
-
 #pragma mark - Reading the actions
 
 static NSString *YMChatUpperFirst(NSString *name) {
