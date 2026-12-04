@@ -134,6 +134,59 @@ void YouModApplyLiquidGlassToView(UIView *view, BOOL wantsBackground) {
     }
 }
 
+// A nav bar button made plain: no touch feedback view, no opaque background.
+static void YMPlainNavButton(UIView *button) {
+    [button setValue:nil forKey:@"_touchFeedbackView"];
+    for (UIView *sub in button.subviews) {
+        if ([sub isKindOfClass:%c(YTTouchFeedbackView)]) {
+            [sub removeFromSuperview];
+            break;
+        }
+    }
+    for (UIGestureRecognizer *ges in button.gestureRecognizers) {
+        if ([ges isKindOfClass:%c(YTTouchFeedbackGestureRecognizer)]) {
+            @try {
+                [[ges valueForKey:@"_controller"] setValue:nil forKey:@"_touchFeedbackView"];
+            } @catch (id ex) {}
+            break;
+        }
+    }
+    ((YTLightweightQTMButton *)button).flatButtonHasOpaqueBackground = NO;
+    @try {
+        ((YTLightweightQTMButton *)button).disableTouchResponse = YES;
+    } @catch (id ex2) {}
+}
+
+// YouTube asks for some views (the nav bar's buttons, the back button, a
+// promo's button) while it lays them out. Changing them there, every time,
+// can keep the layout from ever settling: on iOS 27.2 the first screen never
+// finished laying out and the app was killed on launch. So each view is
+// changed once, after the layout it was asked for in; again later only if it
+// hadn't been laid out yet by then.
+static const void *kYMGlassAppliedKey = &kYMGlassAppliedKey;
+static const void *kYMPlainAppliedKey = &kYMPlainAppliedKey;
+
+static void YMOnceAfterLayout(UIView *view, const void *key, void (^work)(UIView *laidOut)) {
+    if (!view || objc_getAssociatedObject(view, key)) return;
+    objc_setAssociatedObject(view, key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakView = view;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *strongView = weakView;
+        if (!strongView) return;
+        if (CGRectIsEmpty(strongView.bounds)) {
+            objc_setAssociatedObject(strongView, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        work(strongView);
+    });
+}
+
+static void YMGlassAfterLayout(UIView *view, BOOL wantsBackground) {
+    YMOnceAfterLayout(view, kYMGlassAppliedKey, ^(UIView *laidOut) {
+        YouModApplyLiquidGlassToView(laidOut, wantsBackground);
+    });
+}
+
 %group Glass
 %hook YTChipCloudChipView
 - (void)didMoveToWindow {
@@ -146,28 +199,8 @@ void YouModApplyLiquidGlassToView(UIView *view, BOOL wantsBackground) {
 %hook YTRightNavigationButtons
 - (NSArray <YTQTMButton *> *)visibleButtons {
     NSArray <YTQTMButton *> *buttons = %orig;
-    YouModApplyLiquidGlassToView(self, YES);
-    for (YTQTMButton *button in buttons) {
-        [button setValue:nil forKey:@"_touchFeedbackView"];
-        for (UIView *sub in button.subviews) {
-            if ([sub isKindOfClass:%c(YTTouchFeedbackView)]) {
-                [sub removeFromSuperview];
-                break;
-            }
-        }
-        for (UIGestureRecognizer *ges in button.gestureRecognizers) {
-            if ([ges isKindOfClass:%c(YTTouchFeedbackGestureRecognizer)]) {
-                @try {
-                    [[ges valueForKey:@"_controller"] setValue:nil forKey:@"_touchFeedbackView"];
-                } @catch (id ex) {}
-                break;
-            }
-        }
-        ((YTLightweightQTMButton *)button).flatButtonHasOpaqueBackground = NO;
-        @try {
-            ((YTLightweightQTMButton *)button).disableTouchResponse = YES;
-        } @catch (id ex2) {}
-    }
+    YMGlassAfterLayout(self, YES);
+    for (YTQTMButton *button in buttons) YMOnceAfterLayout(button, kYMPlainAppliedKey, ^(UIView *laidOut) { YMPlainNavButton(laidOut); });
     return buttons;
 }
 - (void)setLeadingPadding:(CGFloat)padding { %orig(0); }
@@ -214,7 +247,7 @@ void YouModApplyLiquidGlassToView(UIView *view, BOOL wantsBackground) {
 %hook YTLeftNavigationButtons
 - (YTQTMButton *)backButton {
     YTQTMButton *orig = %orig;
-    if (orig) YouModApplyLiquidGlassToView(orig, YES);
+    YMGlassAfterLayout(orig, YES);
     return orig;
 }
 %end
@@ -240,7 +273,7 @@ void YouModApplyLiquidGlassToView(UIView *view, BOOL wantsBackground) {
 %hook YTBackgroundPromoCell
 - (YTQTMButton *)ctaButton {
     YTQTMButton *orig = %orig;
-    if (orig) YouModApplyLiquidGlassToView(orig, YES);
+    YMGlassAfterLayout(orig, YES);
     return orig;
 }
 %end
