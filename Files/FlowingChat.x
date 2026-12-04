@@ -1610,10 +1610,15 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 }
 - (void)unload {
     YMDiagLog(@"Chat source %p unloads", self);
-    YCHLiveChatDataSource *unloading = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (unloading == sYMChatRealSource) sYMChatRealSource = nil;
-    });
+    // Only its address goes in the block, never the source itself: unload
+    // also comes from the source's dealloc, and a block holding it then
+    // would release it again once it's gone.
+    const void *unloading = (__bridge const void *)self;
+    void (^forget)(void) = ^{
+        if ((__bridge const void *)sYMChatRealSource == unloading) sYMChatRealSource = nil;
+    };
+    if (NSThread.isMainThread) forget();
+    else dispatch_async(dispatch_get_main_queue(), forget);
     %orig;
 }
 %end

@@ -18,9 +18,10 @@
 // Chat (live and replays) shows authors by @handle too. A chat item carries
 // its author's handle and channel id (FlowingChat.x notes them as the chat
 // comes in, before its rows are made), but not the name, and chatters mostly
-// have no videos to ask oEmbed about: the name is read off the channel's page
-// instead (only as far as its <head>: the download stops at the name), a few
-// at a time, the latest authors first. A text node is a chat author's when it
+// have no videos to ask oEmbed about: the name is read off the channel's feed
+// (its title, in the first KB) or, for a channel with no feed, its mobile page
+// (the download stops at the name, ~290 KB in), a few at a time, the latest
+// authors first. A text node is a chat author's when it
 // starts with "@handle" (then the end, a space or a separator) and the handle
 // is one noted from the chat. Names go in the same cache as the feeds'.
 
@@ -56,6 +57,7 @@ static NSUInteger ymCNPagesRunning = 0;
 static NSUInteger const kYMCNMaxPagesRunning = 3;
 static NSUInteger const kYMCNMaxPagesWaiting = 100;
 static NSUInteger const kYMCNMaxPageBytes = 1024 * 1024;
+static NSUInteger const kYMCNMaxFeedBytes = 64 * 1024;
 static NSURLSession *ymCNPageSession = nil;
 static NSOperationQueue *ymCNPageQueue = nil;
 
@@ -201,7 +203,11 @@ static void YMCNLoadCacheIfNeeded(void) {
     for (NSString *key in disk) {
         NSDictionary *entry = disk[key];
         if (![key isKindOfClass:[NSString class]] || ![entry isKindOfClass:[NSDictionary class]]) continue;
-        if ([entry[@"name"] isKindOfClass:[NSString class]] && [entry[@"expires"] doubleValue] > now) ymCNCache[key] = entry;
+        if (![entry[@"name"] isKindOfClass:[NSString class]] || [entry[@"expires"] doubleValue] <= now) continue;
+        // Chat authors once got the name of the page all channel pages open
+        // with ("YouTube"): only YouTube's own channel is called that.
+        if ([entry[@"name"] isEqualToString:@"YouTube"] && ![key isEqualToString:@"youtube"]) continue;
+        ymCNCache[key] = entry;
     }
 }
 
@@ -409,38 +415,52 @@ static NSString *YMCNDecodeEntities(NSString *text) {
     return decoded;
 }
 
-// The value of the first `marker"…"` in the page's bytes (an attribute's value
-// up to its closing quote), or `<title>…</title>` without " - YouTube".
-static NSString *YMCNValueAfter(NSData *page, NSString *marker, NSString *closing) {
-    NSData *start = [marker dataUsingEncoding:NSUTF8StringEncoding];
-    NSRange found = [page rangeOfData:start options:0 range:NSMakeRange(0, page.length)];
-    if (found.location == NSNotFound) return nil;
-    NSUInteger from = NSMaxRange(found);
-    NSData *end = [closing dataUsingEncoding:NSUTF8StringEncoding];
-    NSRange close = [page rangeOfData:end options:0 range:NSMakeRange(from, page.length - from)];
-    if (close.location == NSNotFound || close.location - from > 1000) return nil;
-    NSString *value = [[NSString alloc] initWithData:[page subdataWithRange:NSMakeRange(from, close.location - from)] encoding:NSUTF8StringEncoding];
+// Where `marker` first is in `data` from `from` on, or NSNotFound.
+static NSUInteger YMCNFind(NSData *data, NSString *marker, NSUInteger from) {
+    if (from >= data.length) return NSNotFound;
+    return [data rangeOfData:[marker dataUsingEncoding:NSUTF8StringEncoding] options:0 range:NSMakeRange(from, data.length - from)].location;
+}
+
+// The text between the first `marker` (from `from` on) and the `closing`
+// after it (at most 1000 bytes on), entities decoded and trimmed; nil while
+// it isn't all there.
+static NSString *YMCNValueAfter(NSData *data, NSString *marker, NSString *closing, NSUInteger from) {
+    NSUInteger found = YMCNFind(data, marker, from);
+    if (found == NSNotFound) return nil;
+    NSUInteger start = found + [marker lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    NSUInteger close = YMCNFind(data, closing, start);
+    if (close == NSNotFound || close - start > 1000) return nil;
+    NSString *value = [[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(start, close - start)] encoding:NSUTF8StringEncoding];
     value = [YMCNDecodeEntities(value ?: @"") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return value.length ? value : nil;
 }
 
-// The channel's name in what's come of its page so far: nil until it's there,
-// and `ended` once the page's <head> is over without it.
-static NSString *YMCNNameInPage(NSData *page, BOOL *ended) {
-    NSString *name = YMCNValueAfter(page, @"<meta property=\"og:title\" content=\"", @"\"")
-        ?: YMCNValueAfter(page, @"<meta name=\"title\" content=\"", @"\"");
-    if (name) return name;
-    NSData *headEnd = [@"</head>" dataUsingEncoding:NSUTF8StringEncoding];
-    if ([page rangeOfData:headEnd options:0 range:NSMakeRange(0, page.length)].location == NSNotFound) return nil;
-    *ended = YES;
-    NSString *title = YMCNValueAfter(page, @"<title>", @"</title>");
-    if ([title hasSuffix:@" - YouTube"]) title = [title substringToIndex:title.length - 10];
-    return title.length ? title : nil;
+// The channel's name in its feed (youtube.com/feeds/videos.xml): the feed's
+// own <title>, which comes before its videos'.
+static NSString *YMCNNameInFeed(NSData *feed) {
+    NSUInteger start = YMCNFind(feed, @"<feed", 0);
+    if (start == NSNotFound) return nil;
+    NSUInteger title = YMCNFind(feed, @"<title>", start);
+    NSUInteger entry = YMCNFind(feed, @"<entry>", start);
+    if (title == NSNotFound || (entry != NSNotFound && entry < title)) return nil;
+    return YMCNValueAfter(feed, @"<title>", @"</title>", title);
+}
+
+// The channel's name in what's come of its (mobile) page so far, looking from
+// `from` on. Only its og:title will do: the page opens with a first part
+// that's the same for every channel (titled just "YouTube", its <head> over
+// within a few KB), and the channel's own part starts some 290 KB in.
+static NSString *YMCNNameInPage(NSData *page, NSUInteger from) {
+    return YMCNValueAfter(page, @"<meta property=\"og:title\" content=\"", @"\"", from);
 }
 
 static void YMCNPumpPages(void);
 
-// Reads channel pages as they come in, on its own serial queue.
+static NSInteger YMCNStatus(NSURLSessionTask *task) {
+    return [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 0;
+}
+
+// Reads channel feeds and pages as they come in, on its own serial queue.
 @interface YMCNPageReader : NSObject <NSURLSessionDataDelegate>
 - (void)readChannel:(NSString *)channelID handle:(NSString *)handle;
 @end
@@ -448,38 +468,56 @@ static void YMCNPumpPages(void);
 @implementation YMCNPageReader {
     NSMutableDictionary<NSNumber *, NSMutableData *> *_pages;
     NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *_channels; // task -> @[channel id, handle]
+    NSMutableSet<NSNumber *> *_feeds;                                  // tasks reading a feed, not a page
 }
 
 - (instancetype)init {
     if ((self = [super init])) {
         _pages = [NSMutableDictionary dictionary];
         _channels = [NSMutableDictionary dictionary];
+        _feeds = [NSMutableSet set];
     }
     return self;
 }
 
-- (void)readChannel:(NSString *)channelID handle:(NSString *)handle {
-    // channelID is validated to UC[A-Za-z0-9_-]{22}, so it needs no escaping.
-    NSURL *url = [NSURL URLWithString:[@"https://www.youtube.com/channel/" stringByAppendingString:channelID]];
-    NSURLSessionDataTask *task = [ymCNPageSession dataTaskWithURL:url];
-    _pages[@(task.taskIdentifier)] = [NSMutableData data];
-    _channels[@(task.taskIdentifier)] = @[channelID, handle];
+// channelID is validated to UC[A-Za-z0-9_-]{22}, so it needs no escaping.
+- (void)read:(NSString *)prefix feed:(BOOL)feed channel:(NSArray<NSString *> *)channel {
+    NSURLSessionDataTask *task = [ymCNPageSession dataTaskWithURL:[NSURL URLWithString:[prefix stringByAppendingString:channel[0]]]];
+    NSNumber *key = @(task.taskIdentifier);
+    _pages[key] = [NSMutableData data];
+    _channels[key] = channel;
+    if (feed) [_feeds addObject:key];
     [task resume];
+}
+
+// The channel's feed first (its name is in the first KB), then, if it has
+// none (no videos), its mobile page, up to the name.
+- (void)readChannel:(NSString *)channelID handle:(NSString *)handle {
+    [self read:@"https://www.youtube.com/feeds/videos.xml?channel_id=" feed:YES channel:@[channelID, handle]];
 }
 
 - (void)finishTask:(NSURLSessionTask *)task name:(NSString *)name again:(BOOL)again {
     NSNumber *key = @(task.taskIdentifier);
     NSArray<NSString *> *channel = _channels[key];
     NSUInteger bytes = _pages[key].length;
+    BOOL feed = [_feeds containsObject:key];
     [_pages removeObjectForKey:key];
     [_channels removeObjectForKey:key];
+    [_feeds removeObject:key];
     if (!channel) return;
+    // What a page that isn't the channel's own is called.
+    if ([name isEqualToString:@"YouTube"] && ![YMCNKey(channel[1]) isEqualToString:@"youtube"]) name = nil;
     static NSUInteger logged = 0;
-    if (logged < 12 && YMDiagIsArmed()) {
+    if (logged < 16 && YMDiagIsArmed()) {
         logged++;
-        NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 0;
-        YMDiagLog(@"Chat author @%@ (%@): %@ after %lu KB (status %ld)", channel[1], channel[0],
-            name ? [NSString stringWithFormat:@"“%@”", name] : @"no name", (unsigned long)(bytes / 1024), (long)status);
+        YMDiagLog(@"Chat author @%@ (%@): %@ from its %@ after %lu KB (status %ld)", channel[1], channel[0],
+            name ? [NSString stringWithFormat:@"“%@”", name] : @"no name", feed ? @"feed" : @"page",
+            (unsigned long)(bytes / 1024), (long)YMCNStatus(task));
+    }
+    if (!name.length && feed) {
+        // Still the same lookup: it keeps its place among those running.
+        [self read:@"https://m.youtube.com/channel/" feed:NO channel:channel];
+        return;
     }
     if (name.length) {
         YMCNStoreName(channel[1], name);
@@ -493,23 +531,33 @@ static void YMCNPumpPages(void);
 }
 
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
-    NSMutableData *page = _pages[@(dataTask.taskIdentifier)];
+    NSNumber *key = @(dataTask.taskIdentifier);
+    NSMutableData *page = _pages[key];
     if (!page) return;
+    NSInteger status = YMCNStatus(dataTask);
+    if (status != 200) {
+        [self finishTask:dataTask name:nil again:status == 0 || status >= 500];
+        [dataTask cancel];
+        return;
+    }
+    // A name (at most ~1 KB with its marker) may have begun in the last part.
+    NSUInteger before = page.length;
     [page appendData:data];
-    BOOL ended = NO;
-    NSString *name = YMCNNameInPage(page, &ended);
-    if (name || ended || page.length > kYMCNMaxPageBytes) {
+    BOOL feed = [_feeds containsObject:key];
+    NSString *name = feed ? YMCNNameInFeed(page) : YMCNNameInPage(page, before > 1100 ? before - 1100 : 0);
+    if (name || page.length > (feed ? kYMCNMaxFeedBytes : kYMCNMaxPageBytes)) {
         [self finishTask:dataTask name:name again:NO];
         [dataTask cancel];
     }
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    NSMutableData *page = _pages[@(task.taskIdentifier)];
+    NSNumber *key = @(task.taskIdentifier);
+    NSMutableData *page = _pages[key];
     if (!page) return; // finished as the name came in
-    BOOL ended = NO;
-    NSString *name = error ? nil : YMCNNameInPage(page, &ended);
-    NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 0;
+    NSInteger status = YMCNStatus(task);
+    NSString *name = nil;
+    if (!error && status == 200) name = [_feeds containsObject:key] ? YMCNNameInFeed(page) : YMCNNameInPage(page, 0);
     // Network or server trouble: another try later in the session.
     [self finishTask:task name:name again:error != nil || status == 0 || status >= 500];
 }

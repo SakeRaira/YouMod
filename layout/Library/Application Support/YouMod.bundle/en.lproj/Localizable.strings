@@ -435,7 +435,7 @@
 "FLOWING_CHAT_ON" = "Showing chat comments";
 "FLOWING_CHAT_OFF" = "Hiding chat comments";
 "CHAT_CHANNEL_NAMES" = "Channel names in chat";
-"CHAT_CHANNEL_NAMES_DESC" = "Shows chat authors by their channel name instead of their @handle, in live chats and chat replays. Each author's name is read once from their channel page and cached, so busy chats use more data at first. Names appear a moment after a message.";
+"CHAT_CHANNEL_NAMES_DESC" = "Shows chat authors by their channel name instead of their @handle, in live chats and chat replays. Each author's name is read once from their channel and cached, so busy chats use more data at first. Names appear a moment after a message.";
 "HIDE_CONTENT_WARNING" = "Skip content warning";
 "HIDE_CONTENT_WARNING_DESC" = "Automatically skip the sensitive content warning alert in some vidoes.";
 "AUTO_FULLSCREEN" = "Auto fullscreen";
