@@ -110,9 +110,158 @@ static id YMChatExtension(id message, NSString *className, NSString *name) {
     return [(GPBMessage *)message getExtension:extension];
 }
 
+#pragma mark - Pictures in the text
+
+// Where a picture (a channel emoji, a gift) goes in a comment's text: a
+// noncharacter, never in a message. The pictures' addresses go alongside, in
+// the same order.
+static NSString *YMChatPictureMark(void) {
+    static NSString *mark;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const unichar character = 0xFDD0;
+        mark = [NSString stringWithCharacters:&character length:1];
+    });
+    return mark;
+}
+
+static UTF32Char YMChatCodePointAt(NSString *text, NSUInteger i) {
+    unichar high = [text characterAtIndex:i];
+    if (CFStringIsSurrogateHighCharacter(high) && i + 1 < text.length) {
+        unichar low = [text characterAtIndex:i + 1];
+        if (CFStringIsSurrogateLowCharacter(low)) return CFStringGetLongCharacterForSurrogatePair(high, low);
+    }
+    return high;
+}
+
+// What stands in for a picture in a message's text, drawn as an empty box:
+// the object replacement and replacement characters, the private use ones.
+static BOOL YMChatIsStandIn(UTF32Char c) {
+    return c == 0xFFFC || c == 0xFFFD || (c >= 0xE000 && c <= 0xF8FF) || c >= 0xF0000;
+}
+
+// Variation selectors and joiners, which go with what's before them.
+static BOOL YMChatIsJoining(UTF32Char c) {
+    return (c >= 0xFE00 && c <= 0xFE0F) || c == 0x200D;
+}
+
+static NSArray<NSValue *> *YMChatStandInRanges(NSString *text) {
+    NSMutableArray<NSValue *> *ranges = [NSMutableArray array];
+    for (NSUInteger i = 0; i < text.length;) {
+        UTF32Char c = YMChatCodePointAt(text, i);
+        NSUInteger step = c > 0xFFFF ? 2 : 1;
+        if (YMChatIsStandIn(c)) [ranges addObject:[NSValue valueWithRange:NSMakeRange(i, step)]];
+        i += step;
+    }
+    return ranges;
+}
+
+static NSString *YMChatWithoutStandIns(NSString *text) {
+    NSMutableString *kept = nil;
+    for (NSUInteger i = 0; i < text.length;) {
+        UTF32Char c = YMChatCodePointAt(text, i);
+        NSUInteger step = c > 0xFFFF ? 2 : 1;
+        if (YMChatIsStandIn(c)) {
+            if (!kept) kept = [[text substringToIndex:i] mutableCopy];
+        } else if (kept) {
+            [kept appendString:[text substringWithRange:NSMakeRange(i, step)]];
+        }
+        i += step;
+    }
+    return kept ?: text;
+}
+
+// Whether a stretch of text is stand-ins (with what goes with them) only.
+static BOOL YMChatAllStandIns(NSString *text, NSRange range) {
+    if (!range.length || NSMaxRange(range) > text.length) return NO;
+    NSUInteger standIns = 0;
+    for (NSUInteger i = range.location; i < NSMaxRange(range);) {
+        UTF32Char c = YMChatCodePointAt(text, i);
+        if (YMChatIsStandIn(c)) standIns++;
+        else if (!YMChatIsJoining(c)) return NO;
+        i += c > 0xFFFF ? 2 : 1;
+    }
+    return standIns > 0;
+}
+
+// Where the `characters`th character (Unicode scalar) starts, in UTF-16
+// units; NSNotFound past the end.
+static NSUInteger YMChatUTF16Index(NSString *text, uint64_t characters) {
+    NSUInteger i = 0, length = text.length;
+    for (uint64_t k = 0; k < characters; k++) {
+        if (i >= length) return NSNotFound;
+        i += YMChatCodePointAt(text, i) > 0xFFFF ? 2 : 1;
+    }
+    return i;
+}
+
+// A text with what doesn't show as itself written out as ⟨U+XXXX⟩
+// (diagnostics).
+static NSString *YMChatShowCodes(NSString *text) {
+    NSMutableString *shown = [NSMutableString string];
+    for (NSUInteger i = 0; i < text.length;) {
+        UTF32Char c = YMChatCodePointAt(text, i);
+        NSUInteger step = c > 0xFFFF ? 2 : 1;
+        if (YMChatIsStandIn(c) || YMChatIsJoining(c) || c < 0x20 || c == 0xFDD0 || (c >= 0x200B && c <= 0x200F) || (c >= 0x2060 && c <= 0x206F)) {
+            [shown appendFormat:@"⟨U+%04X⟩", (unsigned)c];
+        } else {
+            [shown appendString:[text substringWithRange:NSMakeRange(i, step)]];
+        }
+        i += step;
+    }
+    return shown;
+}
+
+// The size a picture's address asks for (=s48, =w480-h480), 0 if none.
+static NSInteger YMChatPictureSize(NSString *url) {
+    static NSRegularExpression *size;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        size = [NSRegularExpression regularExpressionWithPattern:@"=[sw](\\d+)" options:0 error:nil];
+    });
+    NSTextCheckingResult *match = [size firstMatchInString:url options:0 range:NSMakeRange(0, url.length)];
+    return match.numberOfRanges > 1 ? [[url substringWithRange:[match rangeAtIndex:1]] integerValue] : 0;
+}
+
+// Of a picture's addresses (its sizes), the one to load: the smallest at
+// least `want` pixels, else the biggest; with its scheme.
+static NSString *YMChatPickPicture(NSArray<NSString *> *urls, NSInteger want) {
+    NSString *best = nil;
+    NSInteger bestSize = 0;
+    for (NSString *url in urls) {
+        if (![url isKindOfClass:NSString.class] || !([url hasPrefix:@"http"] || [url hasPrefix:@"//"])) continue;
+        NSInteger size = YMChatPictureSize(url);
+        BOOL better = !best || (bestSize < want ? size > bestSize : (size >= want && size < bestSize));
+        if (better) {
+            best = url;
+            bestSize = size;
+        }
+    }
+    if ([best hasPrefix:@"//"]) best = [@"https:" stringByAppendingString:best];
+    return best;
+}
+
+// Pixels a picture is loaded at, at most (and the size its address asks for).
+static const CGFloat kYMChatPicturePixels = 144.0;
+static const NSInteger kYMChatPictureWant = 96;
+
+// A channel emoji's picture (classic renderer).
+static NSString *YMChatEmojiPicture(id emoji) {
+    NSArray *thumbnails = YMChatField(YMChatField(emoji, @"image"), @"thumbnailsArray");
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    for (id thumbnail in [thumbnails isKindOfClass:NSArray.class] ? thumbnails : @[]) {
+        NSString *url = YMChatField(thumbnail, @"url");
+        if ([url isKindOfClass:NSString.class]) [urls addObject:url];
+    }
+    return YMChatPickPicture(urls, kYMChatPictureWant);
+}
+
+#pragma mark - Reading the text
+
 // The text of a formatted string; emoji as their characters, channel emoji
-// (pictures) as their shortcut.
-static NSString *YMChatText(id formatted) {
+// as their pictures (marked, their addresses added to `pictures`) or, without
+// `pictures` or a picture, as their shortcut.
+static NSString *YMChatTextWithPictures(id formatted, NSMutableArray<NSString *> *pictures) {
     NSArray *runs = YMChatField(formatted, @"runsArray");
     NSMutableString *text = [NSMutableString string];
     for (id run in [runs isKindOfClass:NSArray.class] ? runs : @[]) {
@@ -124,6 +273,12 @@ static NSString *YMChatText(id formatted) {
         id emoji = YMChatField(run, @"emoji");
         if (!emoji) continue;
         BOOL custom = [emoji respondsToSelector:@selector(isCustomEmoji)] && ((BOOL (*)(id, SEL))objc_msgSend)(emoji, @selector(isCustomEmoji));
+        NSString *picture = custom && pictures ? YMChatEmojiPicture(emoji) : nil;
+        if (picture) {
+            [text appendString:YMChatPictureMark()];
+            [pictures addObject:picture];
+            continue;
+        }
         NSString *emojiID = YMChatField(emoji, @"emojiId");
         NSArray *shortcuts = YMChatField(emoji, @"shortcutsArray");
         if (!custom && [emojiID isKindOfClass:NSString.class] && emojiID.length) [text appendString:emojiID];
@@ -134,6 +289,10 @@ static NSString *YMChatText(id formatted) {
         if ([plain isKindOfClass:NSString.class]) [text appendString:plain];
     }
     return [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+}
+
+static NSString *YMChatText(id formatted) {
+    return YMChatTextWithPictures(formatted, nil);
 }
 
 static uint64_t YMChatTimestampUsec(id renderer) {
@@ -212,10 +371,65 @@ static BOOL YMPBWalk(const uint8_t *p, const uint8_t *end, NSString *path, NSUIn
     return YES;
 }
 
+// The fields of one protobuf message, in order: a varint with its value, a
+// length-delimited field with its bytes (fixed-size ones are passed over).
+// NO if the bytes don't read as a message.
+static BOOL YMPBFields(const uint8_t *p, const uint8_t *end, void (^visit)(uint64_t number, uint64_t value, const uint8_t *bytes, size_t length)) {
+    while (p < end) {
+        uint64_t key = 0;
+        if (!YMPBVarint(&p, end, &key)) return NO;
+        uint64_t number = key >> 3;
+        switch (key & 7) {
+            case 0: {
+                uint64_t value = 0;
+                if (!YMPBVarint(&p, end, &value)) return NO;
+                visit(number, value, NULL, 0);
+                break;
+            }
+            case 1:
+                if (end - p < 8) return NO;
+                p += 8;
+                break;
+            case 5:
+                if (end - p < 4) return NO;
+                p += 4;
+                break;
+            case 2: {
+                uint64_t length = 0;
+                if (!YMPBVarint(&p, end, &length) || length > (uint64_t)(end - p)) return NO;
+                visit(number, 0, p, (size_t)length);
+                p += length;
+                break;
+            }
+            default:
+                return NO;
+        }
+    }
+    return YES;
+}
+
+// The messages whose field numbers from the top end with `suffix`
+// (".1.10.3"), going through the bytes as YMPBWalk does.
+static void YMPBFind(const uint8_t *p, const uint8_t *end, NSString *path, NSUInteger depth, NSString *suffix, NSMutableArray<NSData *> *found) {
+    if (depth > 16 || found.count >= 4) return;
+    YMPBFields(p, end, ^(uint64_t number, __unused uint64_t value, const uint8_t *bytes, size_t length) {
+        if (!bytes || !length || YMPBText(bytes, length) || !YMPBWalk(bytes, bytes + length, nil, depth + 1, nil)) return;
+        NSString *fieldPath = [NSString stringWithFormat:@"%@.%llu", path, number];
+        if ([fieldPath hasSuffix:suffix]) [found addObject:[NSData dataWithBytes:bytes length:length]];
+        else YMPBFind(bytes, bytes + length, fieldPath, depth + 1, suffix, found);
+    });
+}
+
+// An element's serialized bytes.
+static NSData *YMChatElementData(id element) {
+    NSData *data = [element respondsToSelector:@selector(data)] ? [(GPBMessage *)element data] : nil;
+    return [data isKindOfClass:NSData.class] && data.length ? data : nil;
+}
+
 static NSArray<NSArray<NSString *> *> *YMChatElementStrings(id element) {
     NSMutableArray<NSArray<NSString *> *> *strings = [NSMutableArray array];
-    NSData *data = [element respondsToSelector:@selector(data)] ? [(GPBMessage *)element data] : nil;
-    if ([data isKindOfClass:NSData.class] && data.length) {
+    NSData *data = YMChatElementData(element);
+    if (data) {
         const uint8_t *bytes = data.bytes;
         YMPBWalk(bytes, bytes + data.length, @"", 0, strings);
     }
@@ -309,7 +523,7 @@ typedef struct {
 } YMChatCounts;
 
 // Diagnostics written since the chat last loaded.
-static NSUInteger sYMChatDumps, sYMChatUnreadLogged;
+static NSUInteger sYMChatDumps, sYMChatUnreadLogged, sYMChatPictureDumps;
 static NSString *sYMChatLastText;
 
 static NSString *YMChatOneLine(NSString *text, NSUInteger limit) {
@@ -322,10 +536,11 @@ static NSString *YMChatOneLine(NSString *text, NSUInteger limit) {
     return text.length > limit ? [[text substringToIndex:limit] stringByAppendingString:@"…"] : text;
 }
 
-// A message as shown: one line, without the stand-ins for pictures.
+// A message as shown: one line, without the stand-ins for pictures (the
+// pictures put in their places are marked otherwise).
 static NSString *YMChatClean(NSString *text) {
     if (!text.length) return nil;
-    text = [text stringByReplacingOccurrencesOfString:@"￼" withString:@""];
+    text = YMChatWithoutStandIns(text);
     text = YMChatOneLine(text, NSUIntegerMax);
     text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return text.length ? text : nil;
@@ -353,6 +568,162 @@ static NSString *YMChatFirstMatch(NSString *pattern, NSString *text) {
 static NSString *const kYMChatTemplatePath = @".172035250.1";
 static NSString *const kYMChatAuthorPath = @".338620094.1.10.2.1";
 static NSString *const kYMChatTextPath = @".338620094.1.10.3.1";
+// The message's attributed string (its text the content, field 1), and its
+// attachment runs (pictures: where they go, and the picture), field 8.
+static NSString *const kYMChatMessagePath = @".338620094.1.10.3";
+static NSString *const kYMChatRunsPath = @".338620094.1.10.3.8.";
+// A gift's template: what was sent ("金貨 を送信しました"), and its picture.
+static NSString *const kYMChatGiftTextPath = @".413471385.1.1693.1.1";
+static NSString *const kYMChatGiftPicturePath = @".413471385.1.1693.9.1.1";
+
+// The text of an attributed string with its pictures in their places,
+// marked, their addresses added to `pictures`. A run's place is its start and
+// length (fields 1 and 2), taken in UTF-16 units or else in characters, as
+// long as that lands on the stand-ins in the text; else the stand-ins are
+// taken in order. `report` (diagnostics) gets how it went.
+static NSString *YMChatAttributedText(NSData *data, NSMutableArray<NSString *> *pictures, NSMutableString *report) {
+    __block NSString *content = nil;
+    NSMutableArray<NSDictionary *> *runs = [NSMutableArray array];
+    const uint8_t *bytes = data.bytes;
+    YMPBFields(bytes, bytes + data.length, ^(uint64_t number, __unused uint64_t value, const uint8_t *field, size_t length) {
+        if (!field) return;
+        if (number == 1 && !content) {
+            content = [[NSString alloc] initWithBytes:field length:length encoding:NSUTF8StringEncoding];
+        } else if (number == 8) {
+            NSMutableDictionary<NSNumber *, NSNumber *> *numbers = [NSMutableDictionary dictionary];
+            YMPBFields(field, field + length, ^(uint64_t runNumber, uint64_t runValue, const uint8_t *runField, __unused size_t runLength) {
+                if (!runField) numbers[@(runNumber)] = @(runValue);
+            });
+            NSMutableArray<NSArray<NSString *> *> *strings = [NSMutableArray array];
+            YMPBWalk(field, field + length, @"", 0, strings);
+            NSMutableArray<NSString *> *urls = [NSMutableArray array];
+            for (NSArray<NSString *> *entry in strings) [urls addObject:entry[1]];
+            NSString *url = YMChatPickPicture(urls, kYMChatPictureWant);
+            [runs addObject:@{@"start": numbers[@1] ?: @0, @"length": numbers[@2] ?: @0, @"numbers": numbers, @"url": url ?: @""}];
+        }
+    });
+    if (!content.length) return nil;
+
+    NSMutableArray<NSDictionary *> *drawn = [NSMutableArray array];
+    for (NSDictionary *run in runs) {
+        if ([run[@"url"] length]) [drawn addObject:run];
+    }
+    NSArray<NSValue *> *ranges = nil, *anyway = nil;
+    NSString *how = nil;
+    for (int characters = 0; characters < 2 && !ranges && drawn.count; characters++) {
+        NSMutableArray<NSValue *> *candidate = [NSMutableArray array];
+        BOOL fits = YES, onStandIns = YES;
+        for (NSDictionary *run in drawn) {
+            uint64_t start = [run[@"start"] unsignedLongLongValue], length = [run[@"length"] unsignedLongLongValue];
+            if (start > content.length || length > content.length) {
+                fits = NO;
+                break;
+            }
+            NSUInteger from = characters ? YMChatUTF16Index(content, start) : (NSUInteger)start;
+            NSUInteger to = characters ? YMChatUTF16Index(content, start + length) : (NSUInteger)(start + length);
+            if (from == NSNotFound || to == NSNotFound || from > to || to > content.length) {
+                fits = NO;
+                break;
+            }
+            NSRange range = NSMakeRange(from, to - from);
+            if (!YMChatAllStandIns(content, range)) onStandIns = NO;
+            [candidate addObject:[NSValue valueWithRange:range]];
+        }
+        if (fits && onStandIns) {
+            ranges = candidate;
+            how = characters ? @"characters" : @"UTF-16 units";
+        } else if (fits && !anyway) {
+            anyway = candidate;
+        }
+    }
+    if (!ranges && drawn.count) {
+        NSArray<NSValue *> *standIns = YMChatStandInRanges(content);
+        if (standIns.count == drawn.count) {
+            ranges = standIns;
+            how = @"stand-ins in order";
+        }
+    }
+    if (!ranges && anyway) {
+        ranges = anyway;
+        how = @"UTF-16 units, not on stand-ins";
+    }
+
+    NSMutableString *text = [content mutableCopy];
+    if (ranges) {
+        // Along the text, none overlapping, put in from the end.
+        NSMutableArray<NSNumber *> *order = [NSMutableArray array];
+        for (NSUInteger i = 0; i < ranges.count; i++) [order addObject:@(i)];
+        [order sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+            NSUInteger x = ranges[a.unsignedIntegerValue].rangeValue.location, y = ranges[b.unsignedIntegerValue].rangeValue.location;
+            if (x != y) return x < y ? NSOrderedAscending : NSOrderedDescending;
+            return [a compare:b];
+        }];
+        NSMutableArray<NSNumber *> *kept = [NSMutableArray array];
+        NSUInteger reached = 0;
+        for (NSNumber *i in order) {
+            NSRange range = ranges[i.unsignedIntegerValue].rangeValue;
+            if (range.location < reached) continue;
+            [kept addObject:i];
+            reached = NSMaxRange(range);
+        }
+        for (NSNumber *i in kept.reverseObjectEnumerator) [text replaceCharactersInRange:ranges[i.unsignedIntegerValue].rangeValue withString:YMChatPictureMark()];
+        for (NSNumber *i in kept) [pictures addObject:drawn[i.unsignedIntegerValue][@"url"]];
+    }
+
+    if (report) {
+        NSMutableArray<NSString *> *listed = [NSMutableArray array];
+        for (NSDictionary *run in runs) {
+            NSDictionary<NSNumber *, NSNumber *> *numbers = run[@"numbers"];
+            NSMutableArray<NSString *> *fields = [NSMutableArray array];
+            for (NSNumber *key in [numbers.allKeys sortedArrayUsingSelector:@selector(compare:)]) [fields addObject:[NSString stringWithFormat:@"%@:%@", key, numbers[key]]];
+            [listed addObject:[NSString stringWithFormat:@"{%@} %@", [fields componentsJoinedByString:@" "], YMChatOneLine(run[@"url"], 90)]];
+        }
+        [report appendFormat:@"“%@” (%lu UTF-16 units) → “%@” by %@; %lu runs: %@", YMChatShowCodes(content), (unsigned long)content.length,
+            YMChatShowCodes(text), how ?: @"nothing", (unsigned long)runs.count, [listed componentsJoinedByString:@" | "]];
+    }
+    return text;
+}
+
+// A text message's text with its pictures, when it has any (or stand-ins).
+static NSString *YMChatMessagePictures(id strung, NSArray<NSArray<NSString *> *> *strings, NSString *text, NSMutableArray<NSString *> *pictures) {
+    BOOL hasRuns = NO;
+    for (NSArray<NSString *> *entry in strings) {
+        if ([entry[0] rangeOfString:kYMChatRunsPath].location != NSNotFound) {
+            hasRuns = YES;
+            break;
+        }
+    }
+    if (!hasRuns && !YMChatStandInRanges(text).count) return text;
+    NSData *data = YMChatElementData(strung);
+    NSMutableArray<NSData *> *found = [NSMutableArray array];
+    if (data) {
+        const uint8_t *bytes = data.bytes;
+        YMPBFind(bytes, bytes + data.length, @"", 0, kYMChatMessagePath, found);
+    }
+    NSMutableString *report = YMDiagIsArmed() && sYMChatPictureDumps < 5 ? [NSMutableString string] : nil;
+    NSString *drawn = found.count ? YMChatAttributedText(found.firstObject, pictures, report) : nil;
+    if (report) {
+        sYMChatPictureDumps++;
+        if (!found.count) [report appendFormat:@"no attributed string (%lu bytes); text “%@”", (unsigned long)data.length, YMChatShowCodes(text)];
+        YMDiagLog(@"Chat message with pictures: %@", report);
+    }
+    return drawn ?: text;
+}
+
+// A gift: its picture, then what was sent ("金貨 を送信しました").
+static NSString *YMChatGiftText(NSArray<NSArray<NSString *> *> *strings, NSMutableArray<NSString *> *pictures) {
+    NSString *said = nil;
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    for (NSArray<NSString *> *entry in strings) {
+        if (!said && [entry[0] hasSuffix:kYMChatGiftTextPath]) said = entry[1];
+        else if ([entry[0] hasSuffix:kYMChatGiftPicturePath]) [urls addObject:entry[1]];
+    }
+    said = [said stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *url = YMChatPickPicture(urls, kYMChatPictureWant);
+    if (!url) return said.length ? said : nil;
+    [pictures addObject:url];
+    return said.length ? [NSString stringWithFormat:@"%@ %@", YMChatPictureMark(), said] : YMChatPictureMark();
+}
 
 // The message in an add-item action: @{id, text, usec}, any of them possibly
 // missing; nil if the action adds no message.
@@ -369,8 +740,12 @@ static NSDictionary *YMChatReadMessage(id action) {
     if (renderer) {
         NSString *messageID = YMChatField(renderer, @"id_p");
         if ([messageID isKindOfClass:NSString.class] && messageID.length) message[@"id"] = messageID;
-        NSString *text = YMChatClean(YMChatText(YMChatField(renderer, @"message")));
-        if (text) message[@"text"] = text;
+        NSMutableArray<NSString *> *pictures = [NSMutableArray array];
+        NSString *text = YMChatClean(YMChatTextWithPictures(YMChatField(renderer, @"message"), pictures));
+        if (text) {
+            message[@"text"] = text;
+            if (pictures.count) message[@"pictures"] = pictures;
+        }
         uint64_t usec = YMChatTimestampUsec(renderer) ?: YMChatIDTimeUsec(message[@"id"]);
         if (usec) message[@"usec"] = @(usec);
         return message;
@@ -411,13 +786,22 @@ static NSDictionary *YMChatReadMessage(id action) {
         else if (!text && [path hasSuffix:kYMChatTextPath]) text = entry[1];
     }
     BOOL textMessage = [template hasPrefix:@"live_chat_text_message"];
-    if (!textMessage || !text) {
+    BOOL gift = [template hasPrefix:@"gift_message_view_model"];
+    // Pictures: a gift's, and the channel emoji in a text message.
+    NSMutableArray<NSString *> *pictures = [NSMutableArray array];
+    if (gift) text = YMChatGiftText(strings, pictures);
+    else if (textMessage && text) text = YMChatMessagePictures(strung, strings, text, pictures);
+    if ((!textMessage && !gift) || !text) {
         NSString *name = [author stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (name.length) [known addObject:name];
         text = YMChatElementPick(strings, known);
+        [pictures removeAllObjects];
     }
     text = YMChatClean(text);
-    if (text) message[@"text"] = text;
+    if (text) {
+        message[@"text"] = text;
+        if (pictures.count) message[@"pictures"] = pictures;
+    }
 
     // Other kinds of items (Super Chats, memberships…), to learn their shape.
     if (YMDiagIsArmed() && !textMessage && sYMChatDumps < 3) {
@@ -496,10 +880,74 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
     }
 }
 
+#pragma mark - Loading the pictures
+
+// Posted (main thread) with a picture's address when it has come in.
+static NSString *const kYMChatPictureLoaded = @"YMChatPictureLoaded";
+
+static NSCache<NSString *, UIImage *> *YMChatPictureCache(void) {
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 300;
+    });
+    return cache;
+}
+
+static UIImage *YMChatPicture(NSString *url) {
+    return url.length ? [YMChatPictureCache() objectForKey:url] : nil;
+}
+
+// Being loaded, and those that couldn't be (until the chat loads again).
+// Main thread only.
+static NSMutableSet<NSString *> *sYMChatPicturesLoading, *sYMChatPicturesFailed;
+
+// Decoded now, off the main thread, no bigger than it's ever drawn.
+static UIImage *YMChatDecodedPicture(UIImage *image) {
+    CGFloat width = image.size.width * image.scale, height = image.size.height * image.scale;
+    if (width < 1 || height < 1) return nil;
+    CGFloat factor = MIN(1.0, kYMChatPicturePixels / MAX(width, height));
+    CGSize size = CGSizeMake(MAX(1.0, round(width * factor)), MAX(1.0, round(height * factor)));
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 1;
+    format.opaque = NO;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+        [image drawInRect:CGRectMake(0, 0, size.width, size.height)];
+    }];
+}
+
+// Loads a picture once (the comments showing it are told when it's in).
+static void YMChatLoadPicture(NSString *url) {
+    if (!url.length || YMChatPicture(url)) return;
+    if (!sYMChatPicturesLoading) sYMChatPicturesLoading = [NSMutableSet set];
+    if (!sYMChatPicturesFailed) sYMChatPicturesFailed = [NSMutableSet set];
+    if ([sYMChatPicturesLoading containsObject:url] || [sYMChatPicturesFailed containsObject:url]) return;
+    NSURL *address = [NSURL URLWithString:url];
+    if (!address) return;
+    [sYMChatPicturesLoading addObject:url];
+    [[NSURLSession.sharedSession dataTaskWithURL:address completionHandler:^(NSData *data, __unused NSURLResponse *response, NSError *error) {
+        UIImage *loaded = data.length ? [UIImage imageWithData:data] : nil;
+        UIImage *picture = loaded ? YMChatDecodedPicture(loaded) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [sYMChatPicturesLoading removeObject:url];
+            if (!picture) {
+                if (sYMChatPicturesFailed.count > 500) [sYMChatPicturesFailed removeAllObjects];
+                [sYMChatPicturesFailed addObject:url];
+                if (YMDiagIsArmed()) YMDiagLog(@"Chat picture not loaded (%@): %@", error.localizedDescription ?: @"not a picture", YMChatOneLine(url, 120));
+                return;
+            }
+            [YMChatPictureCache() setObject:picture forKey:url];
+            [NSNotificationCenter.defaultCenter postNotificationName:kYMChatPictureLoaded object:url];
+        });
+    }] resume];
+}
+
 #pragma mark - The view
 
 @interface YMChatComment : NSObject
 @property (nonatomic, copy) NSString *text;
+@property (nonatomic, copy) NSArray<NSString *> *pictures; // in the order of their marks in the text
 @property (nonatomic, strong) CALayer *layer;
 @property (nonatomic, assign) CGFloat width;
 @property (nonatomic, assign) CGFloat fontSize;       // drawn at
@@ -521,8 +969,8 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
 @interface YMFlowingChatView : UIView
 @property (nonatomic, strong) NSMutableArray<YMChatComment *> *comments;
 @property (nonatomic, strong) NSMutableArray<YMChatComment *> *pending;
-// Live: @[text, @(when it was sent, epoch seconds)], oldest first, and up to
-// when (sent) they've been shown.
+// Live: @[text, @(when it was sent, epoch seconds), pictures], oldest first,
+// and up to when (sent) they've been shown.
 @property (nonatomic, strong) NSMutableArray<NSArray *> *heard;
 @property (nonatomic, assign) NSTimeInterval shownUpTo;
 @property (nonatomic, assign) double liveLag;          // the least the frame on screen ran behind
@@ -542,8 +990,8 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
 @property (nonatomic, assign) CGSize laidOutSize;
 @property (nonatomic, copy) NSString *videoID;
 - (BOOL)isNewMessage:(NSString *)messageID replay:(BOOL)replay;
-- (void)addComment:(NSString *)text;
-- (void)addLiveComment:(NSString *)text sentAt:(NSTimeInterval)sent history:(BOOL)history;
+- (void)addComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures;
+- (void)addLiveComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures sentAt:(NSTimeInterval)sent history:(BOOL)history;
 - (double)liveDelay;
 - (NSString *)timingReport;
 - (void)tick;
@@ -576,12 +1024,26 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
         _seenOrder = [NSMutableArray array];
         _liveLag = -1;
         _laidOutSize = frame.size;
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ymPictureLoaded:) name:kYMChatPictureLoaded object:nil];
     }
     return self;
 }
 
 - (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [_link invalidate];
+}
+
+// A picture came in: the comments with it are drawn again (as wide as before,
+// its place having been kept).
+- (void)ymPictureLoaded:(NSNotification *)note {
+    NSString *url = note.object;
+    for (YMChatComment *comment in self.comments) {
+        if ([comment.pictures containsObject:url]) [self drawComment:comment];
+    }
+    for (YMChatComment *comment in self.pending) {
+        if ([comment.pictures containsObject:url]) [self drawComment:comment];
+    }
 }
 
 - (void)didMoveToWindow {
@@ -628,24 +1090,52 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
 #pragma mark Drawing
 
 // White letters with a black shadow straight under them (no offset), at full
-// strength, spreading out around them so they read on any picture.
+// strength, spreading out around them so they read on any picture. Pictures
+// (channel emoji, gifts) go in squares as tall as a line, left empty until
+// they've come in (the comment is drawn again then, as wide).
 - (void)drawComment:(YMChatComment *)comment {
     CGFloat fontSize = [self commentFontSize];
     UIFont *font = [UIFont boldSystemFontOfSize:fontSize];
     CGFloat blur = MAX(2.0, round(fontSize * 0.2));
     NSMutableDictionary *fill = [@{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor} mutableCopy];
-    CGSize textSize = [comment.text sizeWithAttributes:fill];
+    NSArray<NSString *> *parts = [comment.text componentsSeparatedByString:YMChatPictureMark()];
+    NSArray<NSString *> *pictures = comment.pictures;
+    for (NSString *url in pictures) YMChatLoadPicture(url);
+    CGFloat side = ceil(font.lineHeight);
+    CGFloat lineHeight = side, width = 0;
+    NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:parts.count];
+    for (NSUInteger i = 0; i < parts.count; i++) {
+        CGSize size = parts[i].length ? [parts[i] sizeWithAttributes:fill] : CGSizeZero;
+        lineHeight = MAX(lineHeight, ceil(size.height));
+        [widths addObject:@(size.width)];
+        width += size.width + (i + 1 < parts.count ? side : 0.0);
+    }
     NSShadow *drop = [[NSShadow alloc] init];
     drop.shadowOffset = CGSizeZero;
     drop.shadowBlurRadius = blur;
     drop.shadowColor = UIColor.blackColor;
     fill[NSShadowAttributeName] = drop;
     CGFloat pad = ceil(blur * 1.5) + 1.0;
-    CGSize imageSize = CGSizeMake(ceil(textSize.width) + pad * 2.0, ceil(textSize.height) + pad * 2.0);
+    CGSize imageSize = CGSizeMake(ceil(width) + pad * 2.0, lineHeight + pad * 2.0);
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:imageSize];
-    NSString *text = comment.text;
     UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        [text drawAtPoint:CGPointMake(pad, pad) withAttributes:fill];
+        CGFloat x = pad;
+        for (NSUInteger i = 0; i < parts.count; i++) {
+            if (parts[i].length) [parts[i] drawAtPoint:CGPointMake(x, pad) withAttributes:fill];
+            x += widths[i].doubleValue;
+            if (i + 1 >= parts.count) break;
+            UIImage *picture = i < pictures.count ? YMChatPicture(pictures[i]) : nil;
+            if (picture.size.width > 0 && picture.size.height > 0) {
+                CGFloat factor = MIN(side / picture.size.width, side / picture.size.height);
+                CGSize drawn = CGSizeMake(picture.size.width * factor, picture.size.height * factor);
+                CGRect frame = CGRectMake(x + (side - drawn.width) / 2.0, pad + (lineHeight - drawn.height) / 2.0, drawn.width, drawn.height);
+                CGContextSaveGState(context.CGContext);
+                CGContextSetShadowWithColor(context.CGContext, CGSizeZero, blur / 2.0, [UIColor colorWithWhite:0 alpha:0.6].CGColor);
+                [picture drawInRect:frame];
+                CGContextRestoreGState(context.CGContext);
+            }
+            x += side;
+        }
     }];
     if (!comment.layer) comment.layer = [CALayer layer];
     [CATransaction begin];
@@ -690,10 +1180,11 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
 
 #pragma mark Adding
 
-- (void)queueText:(NSString *)text {
+- (void)queueText:(NSString *)text pictures:(NSArray<NSString *> *)pictures {
     if (text.length > kYMChatMaxLength) text = [[text substringToIndex:kYMChatMaxLength] stringByAppendingString:@"…"];
     YMChatComment *comment = [[YMChatComment alloc] init];
     comment.text = text;
+    comment.pictures = pictures.count ? pictures : nil;
     comment.start = self.clock;   // when it was queued, until it starts
     [self drawComment:comment];
     [self.pending addObject:comment];
@@ -701,8 +1192,8 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
     while (self.pending.count > kYMChatMaxPending) [self.pending removeObjectAtIndex:0];
 }
 
-- (void)addComment:(NSString *)text {
-    [self queueText:text];
+- (void)addComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures {
+    [self queueText:text pictures:pictures];
     [self ymStartTicking];
 }
 
@@ -725,7 +1216,7 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
 
 // A live message, kept in the order they were sent. history: one of those
 // said before the chat was opened (handed over all at once on opening).
-- (void)addLiveComment:(NSString *)text sentAt:(NSTimeInterval)sent history:(BOOL)history {
+- (void)addLiveComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures sentAt:(NSTimeInterval)sent history:(BOOL)history {
     if (!history) {
         // How late messages come in, from the recent ones (the middle one,
         // so one held up doesn't count for much).
@@ -734,12 +1225,12 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
         NSArray<NSNumber *> *sorted = [self.lateness sortedArrayUsingSelector:@selector(compare:)];
         self.late = MIN(MAX(sorted[sorted.count / 2].doubleValue, 0.0), 30.0);
     }
-    [self.heard insertObject:@[text, @(sent)] atIndex:[self heardIndexAfter:sent]];
+    [self.heard insertObject:@[text, @(sent), pictures ?: @[]] atIndex:[self heardIndexAfter:sent]];
     NSTimeInterval newest = [self.heard.lastObject[1] doubleValue];
     while (self.heard.count > kYMChatMaxKept || (self.heard.count && newest - [self.heard[0][1] doubleValue] > kYMChatKeepFor)) [self.heard removeObjectAtIndex:0];
     // Came in after its moment had been shown, with the video at that
     // moment still (as at the live edge): it goes now.
-    if (!history && self.shownUpTo > 0 && sent <= self.shownUpTo && self.shownUpTo - sent < kYMChatLateGrace) [self queueText:text];
+    if (!history && self.shownUpTo > 0 && sent <= self.shownUpTo && self.shownUpTo - sent < kYMChatLateGrace) [self queueText:text pictures:pictures];
     [self ymStartTicking];
 }
 
@@ -820,7 +1311,7 @@ static void YMChatNoteAuthors(NSArray *actions, NSUInteger depth) {
     for (NSUInteger i = [self heardIndexAfter:self.shownUpTo]; i < self.heard.count; i++) {
         NSArray *entry = self.heard[i];
         if ([entry[1] doubleValue] > target) break;
-        [self queueText:entry[0]];
+        [self queueText:entry[0] pictures:entry[2]];
     }
     self.shownUpTo = MAX(self.shownUpTo, target);
 }
@@ -1027,8 +1518,11 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
             counts.repeats++;
             continue;
         }
+        // Its pictures loaded ahead, to be in by the time it goes up.
+        NSArray<NSString *> *pictures = message[@"pictures"];
         if (replay) {
-            [view addComment:text];
+            for (NSString *url in pictures) YMChatLoadPicture(url);
+            [view addComment:text pictures:pictures];
             counts.shown++;
             continue;
         }
@@ -1040,7 +1534,8 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
             continue;
         }
         NSTimeInterval sent = usec ? usec / 1e6 : came - view.late;
-        [view addLiveComment:text sentAt:sent history:history];
+        for (NSString *url in pictures) YMChatLoadPicture(url);
+        [view addLiveComment:text pictures:pictures sentAt:sent history:history];
         if (!history) {
             counts.shown++;
             continue;
@@ -1560,6 +2055,8 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
     dispatch_async(dispatch_get_main_queue(), ^{
         sYMChatDumps = 0;
         sYMChatUnreadLogged = 0;
+        sYMChatPictureDumps = 0;
+        [sYMChatPicturesFailed removeAllObjects];
     });
     %orig;
     // YouTube's own chat started with a renderer: ours (if any) isn't needed.
