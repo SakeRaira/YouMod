@@ -256,12 +256,28 @@ static NSString *YMChatOneLine(NSString *text, NSUInteger limit) {
     return text.length > limit ? [[text substringToIndex:limit] stringByAppendingString:@"…"] : text;
 }
 
+// The add-item action of a command, an extension (field 117298952): first by
+// YouTube's own lookup by field number (what reads the menu extensions in
+// Player.x), then by the generated accessors.
+static id YMChatAddAction(id action) {
+    if ([action respondsToSelector:@selector(messageForFieldNumber:)]) {
+        id add = [(GPBMessage *)action messageForFieldNumber:117298952];
+        if (add && [add respondsToSelector:NSSelectorFromString(@"item")]) return add;
+    }
+    return YMChatExtension(action, @"YTIAddChatItemAction", @"addChatItemAction") ?: YMChatField(action, @"addChatItemAction");
+}
+
+static NSString *YMChatFirstMatch(NSString *pattern, NSString *text) {
+    NSRegularExpression *regex = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+    NSTextCheckingResult *match = [regex firstMatchInString:text options:0 range:NSMakeRange(0, text.length)];
+    return match.numberOfRanges > 1 ? [text substringWithRange:[match rangeAtIndex:1]] : nil;
+}
+
 // The message in an add-item action: @{id, text, usec}, any of them possibly
 // missing; nil if the action adds no message.
 static NSDictionary *YMChatReadMessage(id action) {
-    id add = YMChatExtension(action, @"YTIAddChatItemAction", @"addChatItemAction") ?: YMChatField(action, @"addChatItemAction");
+    id add = YMChatAddAction(action);
     id item = YMChatField(add, @"item");
-    if (!item) return nil;
     NSMutableDictionary *message = [NSMutableDictionary dictionary];
 
     // The classic renderer (text message or Super Chat).
@@ -279,19 +295,30 @@ static NSDictionary *YMChatReadMessage(id action) {
         return message;
     }
 
-    // An element.
-    id element = YMChatField(item, @"elementRenderer");
-    if (!element) return nil;
-    id options = YMChatField(element, @"compatibilityOptions");
-    NSString *messageID = YMChatField(options, @"liveChatId");
-    NSString *authorID = YMChatField(options, @"liveChatAuthorExternalChannelId");
+    // An element: its message id in its compatibility options, its text among
+    // its strings. When the element can't be reached, the whole command is
+    // read instead, if it adds a chat item, the ids coming from how it reads.
     NSMutableSet<NSString *> *known = [NSMutableSet set];
+    id element = YMChatField(item, @"elementRenderer");
+    id strung = element;
+    NSString *messageID = nil, *authorID = nil, *description = nil;
+    if (element) {
+        id options = YMChatField(element, @"compatibilityOptions");
+        messageID = YMChatField(options, @"liveChatId");
+        authorID = YMChatField(options, @"liveChatAuthorExternalChannelId");
+    } else {
+        description = [action description];
+        if (![description containsString:@"AddChatItemAction"] && ![description containsString:@"addChatItemAction"]) return nil;
+        strung = action;
+        messageID = YMChatFirstMatch(@"live_chat_id: \"([^\"]+)\"", description);
+        authorID = YMChatFirstMatch(@"live_chat_author_external_channel_id: \"([^\"]+)\"", description);
+    }
     if ([messageID isKindOfClass:NSString.class] && messageID.length) {
         message[@"id"] = messageID;
         [known addObject:messageID];
     }
     if ([authorID isKindOfClass:NSString.class] && authorID.length) [known addObject:authorID];
-    NSArray<NSArray<NSString *> *> *strings = YMChatElementStrings(element);
+    NSArray<NSArray<NSString *> *> *strings = YMChatElementStrings(strung);
     NSString *text = YMChatElementPick(strings, known);
     if (text.length) message[@"text"] = text;
 
@@ -299,8 +326,10 @@ static NSDictionary *YMChatReadMessage(id action) {
         sYMChatDumps++;
         NSMutableArray<NSString *> *listed = [NSMutableArray array];
         for (NSArray<NSString *> *entry in strings) [listed addObject:[NSString stringWithFormat:@"%@=“%@”", entry[0], YMChatOneLine(entry[1], 120)]];
-        YMDiagLog(@"Chat element %lu picked “%@” from %lu strings: %@", (unsigned long)sYMChatDumps, text ?: @"(nothing)", (unsigned long)strings.count, [listed componentsJoinedByString:@" | "]);
-        YMDiagLog(@"Chat element %lu as it reads: %@", (unsigned long)sYMChatDumps, YMChatOneLine([element description], 6000));
+        YMDiagLog(@"Chat element %lu (add %@, item %@, element %@) picked “%@” id %@ from %lu strings: %@", (unsigned long)sYMChatDumps,
+            add ? NSStringFromClass([add class]) : @"-", item ? NSStringFromClass([item class]) : @"-", element ? NSStringFromClass([element class]) : @"- (read the whole command)",
+            text ?: @"(nothing)", messageID ?: @"-", (unsigned long)strings.count, [listed componentsJoinedByString:@" | "]);
+        YMDiagLog(@"Chat element %lu as it reads: %@", (unsigned long)sYMChatDumps, YMChatOneLine(description ?: [element description], 6000));
     }
     return message;
 }
