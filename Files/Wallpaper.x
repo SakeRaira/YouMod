@@ -221,6 +221,7 @@ static YMWallpaperView *YMWPSourceFor(UIWindow *window) {
 @property (nonatomic, strong) CALayer *picture;
 @property (nonatomic, strong) CALayer *portal;
 @property (nonatomic, assign) BOOL bar;
+@property (nonatomic, assign) BOOL snapshots; // seen in snapshots too: the picture stays under the portal
 @end
 
 @implementation YMWallpaperPlateLayer
@@ -281,7 +282,7 @@ static void YMWPRefreshPlate(UIView *host) {
 
     CALayer *picture = plate.picture;
     UIImage *image = sWPImage;
-    BOOL showPicture = image != nil && (!portal || plate.bar);
+    BOOL showPicture = image != nil && (!portal || plate.bar || plate.snapshots);
     if (picture.hidden == showPicture) picture.hidden = !showPicture;
     if (showPicture) {
         id contents = (__bridge id)image.CGImage;
@@ -306,6 +307,26 @@ static void YMWPInstallPlate(UIView *host, BOOL bar) {
         [sWPHosts addObject:host];
     }
     YMWPRefreshPlate(host);
+}
+
+// The watch page goes into the mini player (and comes back out of it) as a
+// snapshot of itself, where a portal shows nothing: its plates keep the
+// picture under the portal, so the snapshot shows it instead of black.
+static void YMWPShowInSnapshots(UIView *host) {
+    YMWallpaperPlateLayer *plate = host ? objc_getAssociatedObject(host, kYMWPPlateKey) : nil;
+    if (!plate || plate.snapshots) return;
+    plate.snapshots = YES;
+    YMWPRefreshPlate(host);
+}
+
+// Before `root` is snapshotted: the pictures of those plates in it are lined
+// up with where they are now (a panel slides in without being laid out again).
+static void YMWPRefreshSnapshotPlatesIn(UIView *root) {
+    if (!sWPActive || !root || !YMWPIsAppWindow(root.window)) return;
+    for (UIView *host in sWPHosts.allObjects) {
+        YMWallpaperPlateLayer *plate = objc_getAssociatedObject(host, kYMWPPlateKey);
+        if (plate.snapshots && [host isDescendantOfView:root]) YMWPRefreshPlate(host);
+    }
 }
 
 @interface YMWallpaperBackdropView : UIView
@@ -432,7 +453,10 @@ static void YMWPConsiderController(UIViewController *controller) {
     });
     if (watchNextClass && [controller isKindOfClass:watchNextClass]) {
         UICollectionView *list = YMWPListOf(controller);
-        if (list) YMWPInstallBackdrop(list);
+        if (list) {
+            YMWPInstallBackdrop(list);
+            YMWPShowInSnapshots(list.backgroundView);
+        }
         return;
     }
     NSString *name = NSStringFromClass(controller.class);
@@ -631,12 +655,13 @@ void YMWallpaperClearElementsView(UIView *view, NSString *identifier) {
             @"eml.subscriptions_chip_bar",
             @"eml.cvr",
             @"eml.vwc",
-            @"eml.live_chat_text_message", nil];
+            @"eml.live_chat_text_message",
+            @"eml.gift_message_view_model", nil];
     });
     if (![identifiers containsObject:identifier]) return;
-    if ([identifier isEqualToString:@"eml.live_chat_text_message"]) {
-        // A live chat line paints the panel's gray behind itself. (Only gray
-        // goes: lines in a color of their own keep it.)
+    if ([identifier isEqualToString:@"eml.live_chat_text_message"] || [identifier isEqualToString:@"eml.gift_message_view_model"]) {
+        // A live chat line (a message, a gift sent) paints the panel's gray
+        // behind itself. (Only gray goes: lines in a color of their own keep it.)
         YMWPMarkBackdropRoot(view, YMWPRootRow);
         return;
     }
@@ -1339,6 +1364,18 @@ static void * volatile sWPBaseToken;
 }
 %end
 
+// (The watch page shrinking into the mini player and growing back out of it.)
+%hook UIView
+- (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
+    YMWPRefreshSnapshotPlatesIn(self);
+    return %orig;
+}
+- (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates withCapInsets:(UIEdgeInsets)capInsets {
+    YMWPRefreshSnapshotPlatesIn(self);
+    return %orig;
+}
+%end
+
 %hook YTPivotBarView
 - (void)layoutSubviews {
     %orig;
@@ -1364,6 +1401,7 @@ static void * volatile sWPBaseToken;
 - (void)layoutSubviews {
     %orig;
     YMWPInstallPlate(self, NO);
+    YMWPShowInSnapshots(self);
 }
 %end
 
