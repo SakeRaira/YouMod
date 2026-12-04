@@ -506,6 +506,7 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
             YMToggle(YMLOC(@"DISABLE_TELEMETRY"), YMLOC(@"DISABLE_TELEMETRY_DESC"), DisableTelemetry),
             YMToggle(YMLOC(@"DISABLE_HEAVY_EFFECTS"), YMLOC(@"DISABLE_HEAVY_EFFECTS_DESC"), DisableHeavyEffects),
             YMToggle(YMLOC(@"DISABLE_PREFETCH"), YMLOC(@"DISABLE_PREFETCH_DESC"), DisablePrefetch),
+            YMToggle(YMLOC(@"LIGHT_HOOKS"), YMLOC(@"LIGHT_HOOKS_DESC"), LightHooks),
             YMHeader(@""),
             YMPicker(YMLOC(@"STARTUP_ANIMATION"), YMLOC(@"STARTUP_ANIMATION_DESC"), StartupAnimation, (@[YMLOC(@"DEFAULT"), YMLOC(@"STARTUP_ANIMATION_SHOW"), YMLOC(@"DISABLED"), YMLOC(@"SELECT_MANUALLY")]), 0),
             [YMAction(YMLOC(@"STARTUP_VIDEO_PICK"), YMLOC(@"STARTUP_VIDEO_PICK_DESC"), ^(UIViewController *vc) {
@@ -637,7 +638,8 @@ static NSArray<YMSettingsItem *> *YMPreferencesItems(void) {
         LiveResumeConfirm: @YES,
         LivePiPSkip: @YES,
         RewindSeconds: @10.0,
-        ForwardSeconds: @10.0
+        ForwardSeconds: @10.0,
+        LightHooks: @YES
     }];
     %init;
 }

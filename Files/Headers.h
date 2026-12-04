@@ -250,8 +250,14 @@
 
 #define SABRDownload @"YouModSABRDownload"
 
-#define IS_ENABLED(k) [[NSUserDefaults standardUserDefaults] boolForKey:k]
-#define INTFORVAL(v) [[NSUserDefaults standardUserDefaults] integerForKey:v]
+// Settings reads (LightHooks.x): straight from NSUserDefaults, or, with
+// LightHooks on at launch, from memory, read again only once changed.
+extern BOOL YMSettingBool(NSString *key);
+extern NSInteger YMSettingInteger(NSString *key);
+#define IS_ENABLED(k) YMSettingBool(k)
+#define INTFORVAL(v) YMSettingInteger(v)
+// Whether LightHooks was on at launch (it takes effect after a restart).
+extern BOOL YMLightHooksAtLaunch(void);
 #define FixPlaybackIssues @"YouModFixPlaybackIssues"
 #define MuteButton @"YouModMuteButton"
 #define SpeedButton @"YouModSpeedButton"
@@ -462,6 +468,7 @@
 #define DisableTelemetry @"YouModDisableTelemetry"
 #define DisableHeavyEffects @"YouModDisableHeavyEffects"
 #define DisablePrefetch @"YouModDisablePrefetch"
+#define LightHooks @"YouModLightHooks" // lighter always-on hooks (on unless turned off; at launch)
 #define DisablesSnackBar @"YouModDisablesSnackBar"
 #define StartupAnimation @"YouModStartupAnimation"
 #define HideLikeDislikeVotes @"YouModHideLikeDislikeVotes"

@@ -179,11 +179,17 @@
 }
 %end
 
+// The writing direction (every text layout) and the device idiom (layout,
+// colors, images: every trait lookup) are asked for all the time. With
+// LightHooks they're hooked only when their settings are on at launch.
+%group YMWritingDirection
 %hook NSParagraphStyle
 + (NSWritingDirection)defaultWritingDirectionForLanguage:(id)lang { return IS_ENABLED(DisablesRTL) ? NSWritingDirectionLeftToRight : %orig; }
 + (NSWritingDirection)_defaultWritingDirection { return IS_ENABLED(DisablesRTL) ? NSWritingDirectionLeftToRight : %orig; }
 %end
+%end
 
+%group YMDeviceIdiom
 %hook UIDevice
 - (UIUserInterfaceIdiom)userInterfaceIdiom {
     if (INTFORVAL(DeviceUIIndex) == 1) return UIUserInterfaceIdiomPad;
@@ -198,6 +204,7 @@
     if (INTFORVAL(DeviceUIIndex) == 2 && [YMHelpers isPadHardware]) return UIUserInterfaceIdiomPad;
     return %orig;
 }
+%end
 %end
 
 %hook UIKeyboardImpl
@@ -223,3 +230,10 @@
     }
 }
 %end
+
+%ctor {
+    %init;
+    BOOL light = YMLightHooksAtLaunch();
+    if (!light || IS_ENABLED(DisablesRTL)) %init(YMWritingDirection);
+    if (!light || INTFORVAL(DeviceUIIndex) != 0) %init(YMDeviceIdiom);
+}

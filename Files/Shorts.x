@@ -149,7 +149,27 @@ void YouModRemoveShortsPausedButtons(_ASDisplayView *self, NSString *iden) {
     }
 }
 
+// Whether the filter below could do anything to a view with this identifier:
+// a branch for it whose setting is on, or one of the settings of the last
+// branch (which reads the view's component as text, for any view in Shorts).
+static BOOL YMShortsFilterMayAct(NSString *iden) {
+    if (IS_ENABLED(RemoveShortsCommentBar) || IS_ENABLED(HideSurveys) || IS_ENABLED(RemoveShortsRelatedButtons)) return YES;
+    if ([iden isEqualToString:@"id.sponsor_button"] || [iden isEqualToString:@"eml.reel_sponsor_button"]) return IS_ENABLED(HideSponsorButton);
+    if ([iden isEqualToString:@"product_sticker.main_target"] || [iden isEqualToString:@"product_sticker.secondary_target"]) return IS_ENABLED(HideShortsProducts);
+    if ([iden isEqualToString:@"id.elements.components.suggested_action"]) return IS_ENABLED(HideShortsRecbar);
+    if ([iden isEqualToString:@"eml.shorts-disclosures"]) return IS_ENABLED(RemoveShortsDisclosure);
+    if ([iden isEqualToString:@"eml.animated_subscribe_button"] || [iden isEqualToString:@"eml.compact_subscribe_button"]) return IS_ENABLED(RemoveShortsSubButton);
+    if ([iden isEqualToString:@"eml.shorts-video-title-new"]) return IS_ENABLED(RemoveShortsVideoTitle);
+    if ([iden isEqualToString:@"eml.reel_channel_bar.channel_name"]) return IS_ENABLED(RemoveShortsChannelName);
+    if ([iden isEqualToString:@"decorated-avatar-id"]) return IS_ENABLED(RemoveShortsChannelProfile);
+    return NO;
+}
+
 void YouModFilterShortsDisplayView(_ASDisplayView *view, NSString *iden) {
+    // Every node view on screen comes through here. With LightHooks it's let
+    // be unless a setting could act on it, before its controller is looked up
+    // (a walk up the views) and its component read as text.
+    if (YMLightHooksAtLaunch() && !YMShortsFilterMayAct(iden)) return;
     UIViewController *con = view._viewControllerForAncestor;
     BOOL isShorts = [con isKindOfClass:%c(YTShortsPlayerViewController)] || [con isKindOfClass:%c(YTShortsContentPresenter)];
     if (([iden isEqualToString:@"id.sponsor_button"] || [iden isEqualToString:@"eml.reel_sponsor_button"]) && IS_ENABLED(HideSponsorButton)) {

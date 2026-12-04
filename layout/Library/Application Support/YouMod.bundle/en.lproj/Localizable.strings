@@ -696,6 +696,8 @@
 "DISABLE_HEAVY_EFFECTS_DESC" = "Turns off the frosted top bar and player buttons, ambient mode behind the player and playlists, light effects and animated loading placeholders. Applies after restarting YouTube.";
 "DISABLE_PREFETCH" = "Stop prefetching";
 "DISABLE_PREFETCH_DESC" = "Stops loading videos and Shorts ahead of time. Uses less data, memory and battery, but videos and Shorts take longer to start. Applies after restarting YouTube.";
+"LIGHT_HOOKS" = "Lighten YouMod's background work";
+"LIGHT_HOOKS_DESC" = "Makes the work YouMod does all the time, whatever its settings say, lighter: settings are read from memory, the keychain group and app info are worked out once (and the app group folder is made), the interface style and RTL hooks are installed only while those settings are on, and the Shorts filter skips views none of its settings act on. Applies after restarting YouTube. While it's on, changing Interface style or Disable RTL formatting also needs a restart. Turn it off to get the old behavior back.";
 "DEVICE_UI" = "Interface style";
 "OPEN_LINK" = "Open link";
 "FLOATING_KEYBOARD" = "Floating keyboard";

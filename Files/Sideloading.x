@@ -1,25 +1,89 @@
 // All Codes are adapt from YTLite and uYouEnhanced + Some of my research
 #import "Headers.h"
+#import <os/lock.h>
 
 // (Up here: Logos declares every hook where the first %hook is.)
 @class ASWebAuthenticationSession, SFSafariViewController, WKWebView, WKNavigation;
 
-// AccessGroupID
-static NSString *accessGroupID() {
+// AccessGroupID: the app's own keychain access group, asked of the keychain.
+static NSString *YMQueryAccessGroup(void) {
     NSDictionary *query = [NSDictionary dictionaryWithObjectsAndKeys:
                            (__bridge NSString *)kSecClassGenericPassword, (__bridge NSString *)kSecClass,
                            @"bundleSeedID", kSecAttrAccount,
                            @"", kSecAttrService,
                            (id)kCFBooleanTrue, kSecReturnAttributes,
                            nil];
-    CFDictionaryRef result = nil;
-    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, (CFTypeRef *)&result);
+    CFTypeRef result = NULL;
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
     if (status == errSecItemNotFound) {
-        status = SecItemAdd((__bridge CFDictionaryRef)query, (CFTypeRef *)&result);
+        status = SecItemAdd((__bridge CFDictionaryRef)query, &result);
         if (status != errSecSuccess) return nil;
     }
-    NSString *accessGroup = [(__bridge NSDictionary *)result objectForKey:(__bridge NSString *)kSecAttrAccessGroup];
-    return accessGroup;
+    NSDictionary *attributes = CFBridgingRelease(result); // (it used to be kept forever)
+    return [attributes isKindOfClass:NSDictionary.class] ? attributes[(__bridge NSString *)kSecAttrAccessGroup] : nil;
+}
+
+// Every keychain read and write below asks for it, and each ask is a round
+// trip to the keychain: with LightHooks it's asked until it's had, then kept.
+static os_unfair_lock sYMAccessGroupLock = OS_UNFAIR_LOCK_INIT;
+static NSString *sYMAccessGroup;
+
+static NSString *accessGroupID() {
+    if (!YMLightHooksAtLaunch()) return YMQueryAccessGroup();
+    os_unfair_lock_lock(&sYMAccessGroupLock);
+    NSString *group = sYMAccessGroup;
+    os_unfair_lock_unlock(&sYMAccessGroupLock);
+    if (group) return group;
+    group = YMQueryAccessGroup();
+    if (!group) return nil;
+    os_unfair_lock_lock(&sYMAccessGroupLock);
+    if (!sYMAccessGroup) sYMAccessGroup = group;
+    group = sYMAccessGroup;
+    os_unfair_lock_unlock(&sYMAccessGroupLock);
+    return group;
+}
+
+// The main bundle's info dictionary with YouTube's identity.
+static NSDictionary *YMYouTubeInfo(NSDictionary *dict) {
+    NSMutableDictionary *info = [dict mutableCopy];
+    if (info[@"CFBundleIdentifier"]) info[@"CFBundleIdentifier"] = YT_BUNDLE_ID;
+    if (info[@"CFBundleDisplayName"]) info[@"CFBundleDisplayName"] = YT_NAME;
+    if (info[@"CFBundleName"]) info[@"CFBundleName"] = YT_NAME;
+    if (info[@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass)) info[@"UIDesignRequiresCompatibility"] = @NO;
+    return info;
+}
+
+// It's asked for all the time: with LightHooks it's made once for the
+// dictionary the bundle hands out (the same one each time), not every time.
+static os_unfair_lock sYMInfoLock = OS_UNFAIR_LOCK_INIT;
+static NSDictionary *sYMInfoFrom, *sYMInfo;
+
+static NSDictionary *YMKeptYouTubeInfo(NSDictionary *dict) {
+    os_unfair_lock_lock(&sYMInfoLock);
+    NSDictionary *made = sYMInfoFrom == dict ? sYMInfo : nil;
+    os_unfair_lock_unlock(&sYMInfoLock);
+    if (made) return made;
+    made = [YMYouTubeInfo(dict) copy];
+    os_unfair_lock_lock(&sYMInfoLock);
+    sYMInfoFrom = dict;
+    sYMInfo = made;
+    os_unfair_lock_unlock(&sYMInfoLock);
+    return made;
+}
+
+// The app group's folder (Documents/AppGroup): with LightHooks worked out
+// once, and made, since nothing else makes it and what YouTube keeps there
+// may expect it to be there, as the real one always is.
+static NSURL *YMAppGroupFolder(void) {
+    static NSURL *folder;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSURL *documents = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
+        NSURL *made = [documents URLByAppendingPathComponent:@"AppGroup"];
+        [[NSFileManager defaultManager] createDirectoryAtURL:made withIntermediateDirectories:YES attributes:nil error:nil];
+        folder = made;
+    });
+    return folder;
 }
 
 // IAmYouTube (https://github.com/PoomSmart/IAmYouTube)
@@ -82,12 +146,7 @@ static NSString *accessGroupID() {
 - (NSDictionary *)infoDictionary {
     NSDictionary *dict = %orig;
     if (![self isEqual:NSBundle.mainBundle]) return dict;
-    NSMutableDictionary *info = [dict mutableCopy];
-    if (info[@"CFBundleIdentifier"]) info[@"CFBundleIdentifier"] = YT_BUNDLE_ID;
-    if (info[@"CFBundleDisplayName"]) info[@"CFBundleDisplayName"] = YT_NAME;
-    if (info[@"CFBundleName"]) info[@"CFBundleName"] = YT_NAME;
-    if (info[@"UIDesignRequiresCompatibility"] && IS_ENABLED(LiquidGlass)) info[@"UIDesignRequiresCompatibility"] = @NO;
-    return info;
+    return YMLightHooksAtLaunch() ? YMKeptYouTubeInfo(dict) : YMYouTubeInfo(dict);
 }
 - (id)objectForInfoDictionaryKey:(NSString *)key {
     if (![self isEqual:NSBundle.mainBundle]) return %orig;
@@ -183,6 +242,7 @@ static NSString *YMSignInPage(NSURL *url) {
 %hook NSFileManager
 - (NSURL *)containerURLForSecurityApplicationGroupIdentifier:(NSString *)groupIdentifier {
     if (groupIdentifier != nil) {
+        if (YMLightHooksAtLaunch()) return YMAppGroupFolder();
         NSArray *paths = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask];
         NSURL *documentsURL = [paths lastObject];
         return [documentsURL URLByAppendingPathComponent:@"AppGroup"];
