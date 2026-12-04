@@ -774,6 +774,12 @@ static NSString *const kYMChatRunsPath = @".338620094.1.10.3.8.";
 // A gift's template: what was sent ("金貨 を送信しました"), and its picture.
 static NSString *const kYMChatGiftTextPath = @".413471385.1.1693.1.1";
 static NSString *const kYMChatGiftPicturePath = @".413471385.1.1693.9.1.1";
+// A Super Chat's template ("super_chat_item"): its amount ("¥500",
+// "HK$15.00"), and its message, an attributed string as a text message's.
+static NSString *const kYMChatPaidAmountPath = @".443499987.1.2.2";
+static NSString *const kYMChatPaidTextPath = @".443499987.1.3.1";
+static NSString *const kYMChatPaidMessagePath = @".443499987.1.3";
+static NSString *const kYMChatPaidRunsPath = @".443499987.1.3.8.";
 
 // The text of an attributed string with its pictures in their places,
 // marked, their addresses added to `pictures`. A run's place is its start and
@@ -883,11 +889,12 @@ static NSString *YMChatAttributedText(NSData *data, NSMutableArray<NSString *> *
     return text;
 }
 
-// A text message's text with its pictures, when it has any (or stand-ins).
-static NSString *YMChatMessagePictures(id strung, NSArray<NSArray<NSString *> *> *strings, NSString *text, NSMutableArray<NSString *> *pictures) {
+// A message's text with its pictures, when it has any (or stand-ins): the
+// attributed string at `messagePath`, its runs under `runsPath`.
+static NSString *YMChatMessagePictures(id strung, NSArray<NSArray<NSString *> *> *strings, NSString *text, NSString *messagePath, NSString *runsPath, NSMutableArray<NSString *> *pictures) {
     BOOL hasRuns = NO;
     for (NSArray<NSString *> *entry in strings) {
-        if ([entry[0] rangeOfString:kYMChatRunsPath].location != NSNotFound) {
+        if ([entry[0] rangeOfString:runsPath].location != NSNotFound) {
             hasRuns = YES;
             break;
         }
@@ -897,7 +904,7 @@ static NSString *YMChatMessagePictures(id strung, NSArray<NSArray<NSString *> *>
     NSMutableArray<NSData *> *found = [NSMutableArray array];
     if (data) {
         const uint8_t *bytes = data.bytes;
-        YMPBFind(bytes, bytes + data.length, @"", 0, kYMChatMessagePath, found);
+        YMPBFind(bytes, bytes + data.length, @"", 0, messagePath, found);
     }
     NSMutableString *report = YMDiagIsArmed() && sYMChatPictureDumps < 5 ? [NSMutableString string] : nil;
     NSString *drawn = found.count ? YMChatAttributedText(found.firstObject, pictures, report) : nil;
@@ -956,6 +963,14 @@ static NSInteger YMChatPaidStep(id strung, NSArray<NSArray<NSString *> *> *strin
     return [name containsString:@"paid"] || [name containsString:@"super_chat"] ? kYMChatPaidUnknown : kYMChatNotPaid;
 }
 
+// A Super Chat as it flows: its amount first ("¥500 ありがとう"), or the
+// amount alone when it says nothing.
+static NSString *YMChatWithAmount(NSString *amount, NSString *text) {
+    amount = [amount stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!amount.length) return text;
+    return text.length ? [NSString stringWithFormat:@"%@ %@", amount, text] : amount;
+}
+
 // The message in an add-item action: @{id, text, usec}, any of them possibly
 // missing; nil if the action adds no message.
 static NSDictionary *YMChatReadMessage(id action) {
@@ -975,13 +990,12 @@ static NSDictionary *YMChatReadMessage(id action) {
         NSMutableArray<NSString *> *pictures = [NSMutableArray array];
         NSString *text = YMChatClean(YMChatTextWithPictures(YMChatField(renderer, @"message"), pictures));
         if (paidRenderer) {
-            // In its color in the chat (else by its amount); just the amount
-            // when it says nothing.
+            // In its color in the chat (else by its amount), its amount first.
             NSString *amount = YMChatClean(YMChatText(YMChatField(paidRenderer, @"purchaseAmountText")));
             NSInteger step = YMChatPaidStepOfNumber(YMChatNumberField(paidRenderer, @"bodyBackgroundColor"));
             if (step == kYMChatNotPaid) step = YMChatPaidStepOfNumber(YMChatNumberField(paidRenderer, @"headerBackgroundColor"));
             if (step == kYMChatNotPaid && amount) step = YMChatPaidStepOfAmount(amount);
-            if (!text) text = amount;
+            text = YMChatWithAmount(amount, text);
             UIColor *color = YMChatPaidColor(step);
             if (color) message[@"color"] = color;
         }
@@ -1021,32 +1035,39 @@ static NSDictionary *YMChatReadMessage(id action) {
     if ([authorID isKindOfClass:NSString.class] && authorID.length) [known addObject:authorID];
 
     NSArray<NSArray<NSString *> *> *strings = YMChatElementStrings(strung);
-    NSString *template = nil, *author = nil, *text = nil;
+    NSString *template = nil, *author = nil, *text = nil, *paidAmount = nil, *paidText = nil;
     for (NSArray<NSString *> *entry in strings) {
         NSString *path = entry[0];
         if (!template && [path hasSuffix:kYMChatTemplatePath]) template = entry[1];
         else if (!author && [path hasSuffix:kYMChatAuthorPath]) author = entry[1];
         else if (!text && [path hasSuffix:kYMChatTextPath]) text = entry[1];
+        else if (!paidAmount && [path hasSuffix:kYMChatPaidAmountPath]) paidAmount = entry[1];
+        else if (!paidText && [path hasSuffix:kYMChatPaidTextPath]) paidText = entry[1];
     }
     BOOL textMessage = [template hasPrefix:@"live_chat_text_message"];
     BOOL gift = [template hasPrefix:@"gift_message_view_model"];
     NSString *amount = nil;
     NSInteger paid = textMessage || gift ? kYMChatNotPaid : YMChatPaidStep(strung, strings, template, &amount);
     BOOL superChat = paid != kYMChatNotPaid;
+    // A Super Chat whose amount is where theirs is: its message is where
+    // theirs is too, or it says nothing. Others are read as before.
+    BOOL paidItem = superChat && [paidAmount stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length;
+    if (paidItem) amount = paidAmount;
     // Pictures: a gift's, and the channel emoji in a message (a Super Chat's
-    // too, if it has its message where a text message has it).
+    // too).
     NSMutableArray<NSString *> *pictures = [NSMutableArray array];
     if (gift) text = YMChatGiftText(strings, pictures);
-    else if ((textMessage || superChat) && text) text = YMChatMessagePictures(strung, strings, text, pictures);
-    if ((!textMessage && !gift && !superChat) || !text) {
+    else if (paidItem) text = paidText ? YMChatMessagePictures(strung, strings, paidText, kYMChatPaidMessagePath, kYMChatPaidRunsPath, pictures) : nil;
+    else if ((textMessage || superChat) && text) text = YMChatMessagePictures(strung, strings, text, kYMChatMessagePath, kYMChatRunsPath, pictures);
+    if (!paidItem && ((!textMessage && !gift && !superChat) || !text)) {
         NSString *name = [author stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (name.length) [known addObject:name];
         text = YMChatElementPick(strings, known);
         [pictures removeAllObjects];
     }
-    // A Super Chat that says nothing: its amount.
-    if (superChat && !text.length) text = amount;
+    // A Super Chat: its amount first, or alone when it says nothing.
     text = YMChatClean(text);
+    if (superChat) text = YMChatWithAmount(YMChatClean(amount), text);
     if (text) {
         message[@"text"] = text;
         if (pictures.count) message[@"pictures"] = pictures;
