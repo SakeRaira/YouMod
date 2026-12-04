@@ -110,6 +110,29 @@ static id YMChatExtension(id message, NSString *className, NSString *name) {
     return [(GPBMessage *)message getExtension:extension];
 }
 
+// A number field (a color, say): 0 if the message doesn't have it set (or
+// know it, or it isn't a whole number).
+static uint64_t YMChatNumberField(id message, NSString *name) {
+    if (!message) return 0;
+    SEL has = NSSelectorFromString([@"has" stringByAppendingString:YMChatUpperFirst(name)]);
+    if ([message respondsToSelector:has] && !((BOOL (*)(id, SEL))objc_msgSend)(message, has)) return 0;
+    SEL getter = NSSelectorFromString(name);
+    if (![message respondsToSelector:getter]) return 0;
+    const char *type = [message methodSignatureForSelector:getter].methodReturnType;
+    switch (type ? type[0] : 0) {
+        case 'I':
+        case 'i':
+            return ((uint32_t (*)(id, SEL))objc_msgSend)(message, getter);
+        case 'Q':
+        case 'q':
+        case 'L':
+        case 'l':
+            return ((uint64_t (*)(id, SEL))objc_msgSend)(message, getter);
+        default:
+            return 0;
+    }
+}
+
 #pragma mark - Pictures in the text
 
 // Where a picture (a channel emoji, a gift) goes in a comment's text: a
@@ -420,6 +443,48 @@ static void YMPBFind(const uint8_t *p, const uint8_t *end, NSString *path, NSUIn
     });
 }
 
+// Every number in protobuf bytes (varints and 32-bit ones), going through
+// nested messages as YMPBWalk does; with a path, the field numbers leading
+// to each are given too.
+static void YMPBNumbers(const uint8_t *p, const uint8_t *end, NSString *path, NSUInteger depth, void (^visit)(NSString *path, uint64_t value)) {
+    if (depth > 16) return;
+    while (p < end) {
+        uint64_t key = 0;
+        if (!YMPBVarint(&p, end, &key)) return;
+        uint64_t number = key >> 3;
+        if (number == 0 || number > 536870911) return;
+        NSString *fieldPath = path ? [NSString stringWithFormat:@"%@.%llu", path, number] : nil;
+        switch (key & 7) {
+            case 0: {
+                uint64_t value = 0;
+                if (!YMPBVarint(&p, end, &value)) return;
+                visit(fieldPath, value);
+                break;
+            }
+            case 1:
+                if (end - p < 8) return;
+                p += 8;
+                break;
+            case 5: {
+                if (end - p < 4) return;
+                uint32_t value = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+                visit(fieldPath, value);
+                p += 4;
+                break;
+            }
+            case 2: {
+                uint64_t length = 0;
+                if (!YMPBVarint(&p, end, &length) || length > (uint64_t)(end - p)) return;
+                if (length && !YMPBText(p, (size_t)length) && YMPBWalk(p, p + length, nil, depth + 1, nil)) YMPBNumbers(p, p + length, fieldPath, depth + 1, visit);
+                p += length;
+                break;
+            }
+            default:
+                return;
+        }
+    }
+}
+
 // An element's serialized bytes.
 static NSData *YMChatElementData(id element) {
     NSData *data = [element respondsToSelector:@selector(data)] ? [(GPBMessage *)element data] : nil;
@@ -468,6 +533,109 @@ static uint64_t YMChatIDTimeUsec(NSString *messageID) {
     return 0;
 }
 
+#pragma mark - Colors
+
+// Super Chats' colors in the chat, by how much was paid, the least first:
+// the message's, then its top's (0xAARRGGBB).
+enum { kYMChatPaidSteps = 7 };
+static const uint32_t kYMChatPaidColors[kYMChatPaidSteps][2] = {
+    {0xFF1E88E5, 0xFF1565C0},   // blue
+    {0xFF00E5FF, 0xFF00B8D4},   // light blue
+    {0xFF1DE9B6, 0xFF00BFA5},   // green
+    {0xFFFFCA28, 0xFFFFB300},   // yellow
+    {0xFFF57C00, 0xFFE65100},   // orange
+    {0xFFE91E63, 0xFFC2185B},   // magenta
+    {0xFFE62117, 0xFFD00000},   // red
+};
+
+// A gift's: a pale purple.
+static const uint32_t kYMChatGiftColor = 0xFFCDB4FF;
+
+// Not a Super Chat, or one whose step can't be told.
+static const NSInteger kYMChatNotPaid = -1;
+static const NSInteger kYMChatPaidUnknown = -2;
+
+static UIColor *YMChatColor(uint32_t argb) {
+    return [UIColor colorWithRed:((argb >> 16) & 0xFF) / 255.0 green:((argb >> 8) & 0xFF) / 255.0 blue:(argb & 0xFF) / 255.0 alpha:1.0];
+}
+
+static UIColor *YMChatPaidColor(NSInteger step) {
+    return step >= 0 && step < kYMChatPaidSteps ? YMChatColor(kYMChatPaidColors[step][0]) : nil;
+}
+
+// Which step's color a number is (0xAARRGGBB or 0xRRGGBBAA, maybe as a
+// negative 32-bit one), or kYMChatNotPaid.
+static NSInteger YMChatPaidStepOfNumber(uint64_t value) {
+    if ((value >> 32) && (value >> 32) != 0xFFFFFFFF) return kYMChatNotPaid;
+    uint32_t number = (uint32_t)value;
+    for (NSInteger step = 0; step < kYMChatPaidSteps; step++) {
+        for (int i = 0; i < 2; i++) {
+            uint32_t argb = kYMChatPaidColors[step][i];
+            if (number == argb || number == ((argb << 8) | 0xFF)) return step;
+        }
+    }
+    return kYMChatNotPaid;
+}
+
+// The same for a color written out ("#1E88E5", "#FF1E88E5", "#1E88E5FF").
+static NSInteger YMChatPaidStepOfHex(NSString *text) {
+    if (![text hasPrefix:@"#"] || (text.length != 7 && text.length != 9)) return kYMChatNotPaid;
+    unsigned long long value = 0;
+    NSScanner *scanner = [NSScanner scannerWithString:[text substringFromIndex:1]];
+    if (![scanner scanHexLongLong:&value] || !scanner.atEnd) return kYMChatNotPaid;
+    return YMChatPaidStepOfNumber(text.length == 7 ? 0xFF000000ULL | value : value);
+}
+
+// A Super Chat's amount ("¥1,000", "$5.00", "1,000円", "5,00 €"): its step
+// by that currency's steps, kYMChatPaidUnknown for a currency not known
+// here, kYMChatNotPaid if it isn't an amount.
+static NSInteger YMChatPaidStepOfAmount(NSString *text) {
+    static NSRegularExpression *signFirst, *signAfter;
+    static NSDictionary<NSString *, NSArray<NSNumber *> *> *steps;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        signFirst = [NSRegularExpression regularExpressionWithPattern:@"^([A-Z]{0,3}\\p{Sc}|[A-Z]{3})\\s?(\\d[\\d.,\\s]*)$" options:0 error:nil];
+        signAfter = [NSRegularExpression regularExpressionWithPattern:@"^(\\d[\\d.,\\s]*?)\\s?(\\p{Sc}|円|[A-Z]{3})$" options:0 error:nil];
+        NSArray<NSNumber *> *yen = @[@100, @200, @500, @1000, @2000, @5000, @10000];
+        NSArray<NSNumber *> *dollar = @[@1, @2, @5, @10, @20, @50, @100];
+        NSArray<NSNumber *> *won = @[@1000, @2000, @5000, @10000, @20000, @50000, @100000];
+        steps = @{
+            @"¥": yen, @"￥": yen, @"円": yen, @"JP¥": yen, @"JPY": yen,
+            @"$": dollar, @"US$": dollar, @"USD": dollar, @"CA$": dollar, @"CAD": dollar, @"A$": dollar, @"AU$": dollar, @"AUD": dollar,
+            @"NZ$": dollar, @"NZD": dollar, @"€": dollar, @"EUR": dollar, @"£": dollar, @"GBP": dollar,
+            @"₩": won, @"KRW": won,
+        };
+    });
+    text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!text.length || text.length > 24) return kYMChatNotPaid;
+    NSRange all = NSMakeRange(0, text.length);
+    NSString *currency = nil, *number = nil;
+    NSTextCheckingResult *match = [signFirst firstMatchInString:text options:0 range:all];
+    if (match) {
+        currency = [text substringWithRange:[match rangeAtIndex:1]];
+        number = [text substringWithRange:[match rangeAtIndex:2]];
+    } else if ((match = [signAfter firstMatchInString:text options:0 range:all])) {
+        number = [text substringWithRange:[match rangeAtIndex:1]];
+        currency = [text substringWithRange:[match rangeAtIndex:2]];
+    } else {
+        return kYMChatNotPaid;
+    }
+    NSArray<NSNumber *> *list = steps[currency];
+    // A sign not known here is still money; letters not known here aren't.
+    if (!list) return [currency rangeOfString:@"\\p{Sc}" options:NSRegularExpressionSearch].location != NSNotFound ? kYMChatPaidUnknown : kYMChatNotPaid;
+    // Cents (".00", ",50") go; the other marks group the thousands.
+    NSCharacterSet *marks = [NSCharacterSet characterSetWithCharactersInString:@".,"];
+    number = [[number componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet] componentsJoinedByString:@""];
+    NSRange mark = [number rangeOfCharacterFromSet:marks options:NSBackwardsSearch];
+    if (mark.location != NSNotFound && number.length - mark.location - 1 <= 2) number = [number substringToIndex:mark.location];
+    double amount = [[number componentsSeparatedByCharactersInSet:marks] componentsJoinedByString:@""].doubleValue;
+    NSInteger step = 0;
+    for (NSInteger i = 1; i < (NSInteger)list.count; i++) {
+        if (amount >= list[i].doubleValue) step = i;
+    }
+    return step;
+}
+
 // Not a message: ids, links, names of things, handles, times, colors.
 static BOOL YMChatIsNotMessage(NSString *text) {
     static NSRegularExpression *time, *color;
@@ -494,12 +662,29 @@ static BOOL YMChatIsNotMessage(NSString *text) {
 
 // The message among an element's strings, when it isn't where a text
 // message has it: the first left that doesn't hold another one (a label
-// reading out the name and the message, say).
+// reading out the name and the message, say). Amounts aren't it, nor labels
+// starting with a name ("@name メンバー", a Super Chat's top).
 static NSString *YMChatElementPick(NSArray<NSArray<NSString *> *> *strings, NSSet<NSString *> *known) {
+    NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSString *name in known) [names addObject:name];
+    for (NSArray<NSString *> *entry in strings) {
+        NSString *text = [entry[1] stringByTrimmingCharactersInSet:spaces];
+        if ([text hasPrefix:@"@"] && text.length > 1 && [text rangeOfCharacterFromSet:spaces].location == NSNotFound && ![names containsObject:text]) [names addObject:text];
+    }
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
     for (NSArray<NSString *> *entry in strings) {
-        NSString *text = [entry[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *text = [entry[1] stringByTrimmingCharactersInSet:spaces];
         if (!text.length || [known containsObject:text] || [candidates containsObject:text] || YMChatIsNotMessage(text)) continue;
+        if (YMChatPaidStepOfAmount(text) != kYMChatNotPaid) continue;
+        BOOL labelled = NO;
+        for (NSString *name in names) {
+            if (name.length && text.length > name.length && [text hasPrefix:name] && [spaces characterIsMember:[text characterAtIndex:name.length]]) {
+                labelled = YES;
+                break;
+            }
+        }
+        if (labelled) continue;
         [candidates addObject:text];
     }
     for (NSString *candidate in candidates) {
@@ -524,7 +709,21 @@ typedef struct {
 
 // Diagnostics written since the chat last loaded.
 static NSUInteger sYMChatDumps, sYMChatUnreadLogged, sYMChatPictureDumps;
+static NSMutableDictionary<NSString *, NSNumber *> *sYMChatDumpedKinds;
 static NSString *sYMChatLastText;
+
+// Whether to write down an item of this kind (its template): a couple of
+// each kind, a dozen in all.
+static BOOL YMChatMayDump(NSString *template) {
+    if (sYMChatDumps >= 12) return NO;
+    if (!sYMChatDumpedKinds) sYMChatDumpedKinds = [NSMutableDictionary dictionary];
+    NSString *kind = template ?: @"?";
+    NSUInteger had = sYMChatDumpedKinds[kind].unsignedIntegerValue;
+    if (had >= 2) return NO;
+    sYMChatDumpedKinds[kind] = @(had + 1);
+    sYMChatDumps++;
+    return YES;
+}
 
 static NSString *YMChatOneLine(NSString *text, NSUInteger limit) {
     static NSRegularExpression *spaces;
@@ -725,6 +924,38 @@ static NSString *YMChatGiftText(NSArray<NSArray<NSString *> *> *strings, NSMutab
     return said.length ? [NSString stringWithFormat:@"%@ %@", YMChatPictureMark(), said] : YMChatPictureMark();
 }
 
+// Whether an element is a Super Chat, and its step: that of the first of
+// their colors among its numbers (or written out), else its amount's;
+// kYMChatPaidUnknown when it is one (by its amount or its name) whose step
+// can't be told, kYMChatNotPaid when it isn't. Its amount as written, if it
+// has one.
+static NSInteger YMChatPaidStep(id strung, NSArray<NSArray<NSString *> *> *strings, NSString *template, NSString **amount) {
+    __block NSInteger step = kYMChatNotPaid;
+    NSData *data = YMChatElementData(strung);
+    if (data) {
+        const uint8_t *bytes = data.bytes;
+        YMPBNumbers(bytes, bytes + data.length, nil, 0, ^(__unused NSString *path, uint64_t value) {
+            if (step == kYMChatNotPaid) step = YMChatPaidStepOfNumber(value);
+        });
+    }
+    NSInteger byAmount = kYMChatNotPaid;
+    for (NSArray<NSString *> *entry in strings) {
+        NSString *text = [entry[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (step == kYMChatNotPaid) step = YMChatPaidStepOfHex(text);
+        if (!*amount) {
+            NSInteger found = YMChatPaidStepOfAmount(text);
+            if (found != kYMChatNotPaid) {
+                *amount = text;
+                byAmount = found;
+            }
+        }
+    }
+    if (step >= 0) return step;
+    if (*amount) return byAmount;
+    NSString *name = template.lowercaseString;
+    return [name containsString:@"paid"] || [name containsString:@"super_chat"] ? kYMChatPaidUnknown : kYMChatNotPaid;
+}
+
 // The message in an add-item action: @{id, text, usec}, any of them possibly
 // missing; nil if the action adds no message.
 static NSDictionary *YMChatReadMessage(id action) {
@@ -732,16 +963,28 @@ static NSDictionary *YMChatReadMessage(id action) {
     id item = YMChatField(add, @"item");
     NSMutableDictionary *message = [NSMutableDictionary dictionary];
 
-    // The classic renderer (text message or Super Chat).
-    id renderer = YMChatField(item, @"liveChatTextMessageRenderer")
-        ?: YMChatExtension(item, @"YTILiveChatItemRendererRoot", @"liveChatTextMessageRenderer")
-        ?: YMChatField(item, @"liveChatPaidMessageRenderer")
-        ?: YMChatExtension(item, @"YTILiveChatPaidMessageRendererRoot", @"liveChatPaidMessageRenderer");
+    // The classic renderers: a text message, a Super Chat.
+    id textRenderer = YMChatField(item, @"liveChatTextMessageRenderer")
+        ?: YMChatExtension(item, @"YTILiveChatItemRendererRoot", @"liveChatTextMessageRenderer");
+    id paidRenderer = textRenderer ? nil : (YMChatField(item, @"liveChatPaidMessageRenderer")
+        ?: YMChatExtension(item, @"YTILiveChatPaidMessageRendererRoot", @"liveChatPaidMessageRenderer"));
+    id renderer = textRenderer ?: paidRenderer;
     if (renderer) {
         NSString *messageID = YMChatField(renderer, @"id_p");
         if ([messageID isKindOfClass:NSString.class] && messageID.length) message[@"id"] = messageID;
         NSMutableArray<NSString *> *pictures = [NSMutableArray array];
         NSString *text = YMChatClean(YMChatTextWithPictures(YMChatField(renderer, @"message"), pictures));
+        if (paidRenderer) {
+            // In its color in the chat (else by its amount); just the amount
+            // when it says nothing.
+            NSString *amount = YMChatClean(YMChatText(YMChatField(paidRenderer, @"purchaseAmountText")));
+            NSInteger step = YMChatPaidStepOfNumber(YMChatNumberField(paidRenderer, @"bodyBackgroundColor"));
+            if (step == kYMChatNotPaid) step = YMChatPaidStepOfNumber(YMChatNumberField(paidRenderer, @"headerBackgroundColor"));
+            if (step == kYMChatNotPaid && amount) step = YMChatPaidStepOfAmount(amount);
+            if (!text) text = amount;
+            UIColor *color = YMChatPaidColor(step);
+            if (color) message[@"color"] = color;
+        }
         if (text) {
             message[@"text"] = text;
             if (pictures.count) message[@"pictures"] = pictures;
@@ -787,29 +1030,49 @@ static NSDictionary *YMChatReadMessage(id action) {
     }
     BOOL textMessage = [template hasPrefix:@"live_chat_text_message"];
     BOOL gift = [template hasPrefix:@"gift_message_view_model"];
-    // Pictures: a gift's, and the channel emoji in a text message.
+    NSString *amount = nil;
+    NSInteger paid = textMessage || gift ? kYMChatNotPaid : YMChatPaidStep(strung, strings, template, &amount);
+    BOOL superChat = paid != kYMChatNotPaid;
+    // Pictures: a gift's, and the channel emoji in a message (a Super Chat's
+    // too, if it has its message where a text message has it).
     NSMutableArray<NSString *> *pictures = [NSMutableArray array];
     if (gift) text = YMChatGiftText(strings, pictures);
-    else if (textMessage && text) text = YMChatMessagePictures(strung, strings, text, pictures);
-    if ((!textMessage && !gift) || !text) {
+    else if ((textMessage || superChat) && text) text = YMChatMessagePictures(strung, strings, text, pictures);
+    if ((!textMessage && !gift && !superChat) || !text) {
         NSString *name = [author stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (name.length) [known addObject:name];
         text = YMChatElementPick(strings, known);
         [pictures removeAllObjects];
     }
+    // A Super Chat that says nothing: its amount.
+    if (superChat && !text.length) text = amount;
     text = YMChatClean(text);
     if (text) {
         message[@"text"] = text;
         if (pictures.count) message[@"pictures"] = pictures;
     }
+    UIColor *color = gift ? YMChatColor(kYMChatGiftColor) : YMChatPaidColor(paid);
+    if (color) message[@"color"] = color;
 
-    // Other kinds of items (Super Chats, memberships…), to learn their shape.
-    if (YMDiagIsArmed() && !textMessage && sYMChatDumps < 3) {
-        sYMChatDumps++;
+    // Other kinds of items (Super Chats, memberships…), to learn their shape:
+    // their strings, and the numbers that may be colors (0xFF……), with where
+    // they are.
+    if (YMDiagIsArmed() && !textMessage && YMChatMayDump(template)) {
         NSMutableArray<NSString *> *listed = [NSMutableArray array];
         for (NSArray<NSString *> *entry in strings) [listed addObject:[NSString stringWithFormat:@"%@=“%@”", entry[0], YMChatOneLine(entry[1], 120)]];
-        YMDiagLog(@"Chat item “%@” (element %@) picked “%@” from %lu strings: %@", template ?: @"?", element ? @"read" : @"not reached",
-            text ?: @"(nothing)", (unsigned long)strings.count, [listed componentsJoinedByString:@" | "]);
+        NSMutableArray<NSString *> *colors = [NSMutableArray array];
+        NSData *data = YMChatElementData(strung);
+        if (data) {
+            const uint8_t *bytes = data.bytes;
+            YMPBNumbers(bytes, bytes + data.length, @"", 0, ^(NSString *path, uint64_t value) {
+                uint32_t low = (uint32_t)value;
+                BOOL fits = !(value >> 32) || (value >> 32) == 0xFFFFFFFF;
+                if (fits && colors.count < 24 && ((low >> 24) == 0xFF || YMChatPaidStepOfNumber(value) != kYMChatNotPaid)) [colors addObject:[NSString stringWithFormat:@"%@=%08X", path, low]];
+            });
+        }
+        YMDiagLog(@"Chat item “%@” (element %@) picked “%@” from %lu strings: %@ · Super Chat step %ld, amount “%@” · colors: %@", template ?: @"?",
+            element ? @"read" : @"not reached", text ?: @"(nothing)", (unsigned long)strings.count, [listed componentsJoinedByString:@" | "],
+            (long)paid, amount ?: @"-", colors.count ? [colors componentsJoinedByString:@" "] : @"-");
     }
     return message;
 }
@@ -948,6 +1211,7 @@ static void YMChatLoadPicture(NSString *url) {
 @interface YMChatComment : NSObject
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic, copy) NSArray<NSString *> *pictures; // in the order of their marks in the text
+@property (nonatomic, strong) UIColor *color;          // the letters' (nil: white)
 @property (nonatomic, strong) CALayer *layer;
 @property (nonatomic, assign) CGFloat width;
 @property (nonatomic, assign) CGFloat fontSize;       // drawn at
@@ -969,8 +1233,8 @@ static void YMChatLoadPicture(NSString *url) {
 @interface YMFlowingChatView : UIView
 @property (nonatomic, strong) NSMutableArray<YMChatComment *> *comments;
 @property (nonatomic, strong) NSMutableArray<YMChatComment *> *pending;
-// Live: @[text, @(when it was sent, epoch seconds), pictures], oldest first,
-// and up to when (sent) they've been shown.
+// Live: @[text, @(when it was sent, epoch seconds), pictures, color or null],
+// oldest first, and up to when (sent) they've been shown.
 @property (nonatomic, strong) NSMutableArray<NSArray *> *heard;
 @property (nonatomic, assign) NSTimeInterval shownUpTo;
 @property (nonatomic, assign) double liveLag;          // the least the frame on screen ran behind
@@ -990,8 +1254,8 @@ static void YMChatLoadPicture(NSString *url) {
 @property (nonatomic, assign) CGSize laidOutSize;
 @property (nonatomic, copy) NSString *videoID;
 - (BOOL)isNewMessage:(NSString *)messageID replay:(BOOL)replay;
-- (void)addComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures;
-- (void)addLiveComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures sentAt:(NSTimeInterval)sent history:(BOOL)history;
+- (void)addComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures color:(UIColor *)color;
+- (void)addLiveComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures color:(UIColor *)color sentAt:(NSTimeInterval)sent history:(BOOL)history;
 - (double)liveDelay;
 - (NSString *)timingReport;
 - (void)tick;
@@ -1089,15 +1353,16 @@ static void YMChatLoadPicture(NSString *url) {
 
 #pragma mark Drawing
 
-// White letters with a black shadow straight under them (no offset), at full
-// strength, spreading out around them so they read on any picture. Pictures
-// (channel emoji, gifts) go in squares as tall as a line, left empty until
-// they've come in (the comment is drawn again then, as wide).
+// White letters (a gift's or a Super Chat's in its color) with a black shadow
+// straight under them (no offset), at full strength, spreading out around
+// them so they read on any picture. Pictures (channel emoji, gifts) go in
+// squares as tall as a line, left empty until they've come in (the comment
+// is drawn again then, as wide).
 - (void)drawComment:(YMChatComment *)comment {
     CGFloat fontSize = [self commentFontSize];
     UIFont *font = [UIFont boldSystemFontOfSize:fontSize];
     CGFloat blur = MAX(2.0, round(fontSize * 0.2));
-    NSMutableDictionary *fill = [@{NSFontAttributeName: font, NSForegroundColorAttributeName: UIColor.whiteColor} mutableCopy];
+    NSMutableDictionary *fill = [@{NSFontAttributeName: font, NSForegroundColorAttributeName: comment.color ?: UIColor.whiteColor} mutableCopy];
     NSArray<NSString *> *parts = [comment.text componentsSeparatedByString:YMChatPictureMark()];
     NSArray<NSString *> *pictures = comment.pictures;
     for (NSString *url in pictures) YMChatLoadPicture(url);
@@ -1180,11 +1445,12 @@ static void YMChatLoadPicture(NSString *url) {
 
 #pragma mark Adding
 
-- (void)queueText:(NSString *)text pictures:(NSArray<NSString *> *)pictures {
+- (void)queueText:(NSString *)text pictures:(NSArray<NSString *> *)pictures color:(UIColor *)color {
     if (text.length > kYMChatMaxLength) text = [[text substringToIndex:kYMChatMaxLength] stringByAppendingString:@"…"];
     YMChatComment *comment = [[YMChatComment alloc] init];
     comment.text = text;
     comment.pictures = pictures.count ? pictures : nil;
+    comment.color = color;
     comment.start = self.clock;   // when it was queued, until it starts
     [self drawComment:comment];
     [self.pending addObject:comment];
@@ -1192,8 +1458,8 @@ static void YMChatLoadPicture(NSString *url) {
     while (self.pending.count > kYMChatMaxPending) [self.pending removeObjectAtIndex:0];
 }
 
-- (void)addComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures {
-    [self queueText:text pictures:pictures];
+- (void)addComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures color:(UIColor *)color {
+    [self queueText:text pictures:pictures color:color];
     [self ymStartTicking];
 }
 
@@ -1216,7 +1482,7 @@ static void YMChatLoadPicture(NSString *url) {
 
 // A live message, kept in the order they were sent. history: one of those
 // said before the chat was opened (handed over all at once on opening).
-- (void)addLiveComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures sentAt:(NSTimeInterval)sent history:(BOOL)history {
+- (void)addLiveComment:(NSString *)text pictures:(NSArray<NSString *> *)pictures color:(UIColor *)color sentAt:(NSTimeInterval)sent history:(BOOL)history {
     if (!history) {
         // How late messages come in, from the recent ones (the middle one,
         // so one held up doesn't count for much).
@@ -1225,12 +1491,12 @@ static void YMChatLoadPicture(NSString *url) {
         NSArray<NSNumber *> *sorted = [self.lateness sortedArrayUsingSelector:@selector(compare:)];
         self.late = MIN(MAX(sorted[sorted.count / 2].doubleValue, 0.0), 30.0);
     }
-    [self.heard insertObject:@[text, @(sent), pictures ?: @[]] atIndex:[self heardIndexAfter:sent]];
+    [self.heard insertObject:@[text, @(sent), pictures ?: @[], color ?: (id)NSNull.null] atIndex:[self heardIndexAfter:sent]];
     NSTimeInterval newest = [self.heard.lastObject[1] doubleValue];
     while (self.heard.count > kYMChatMaxKept || (self.heard.count && newest - [self.heard[0][1] doubleValue] > kYMChatKeepFor)) [self.heard removeObjectAtIndex:0];
     // Came in after its moment had been shown, with the video at that
     // moment still (as at the live edge): it goes now.
-    if (!history && self.shownUpTo > 0 && sent <= self.shownUpTo && self.shownUpTo - sent < kYMChatLateGrace) [self queueText:text pictures:pictures];
+    if (!history && self.shownUpTo > 0 && sent <= self.shownUpTo && self.shownUpTo - sent < kYMChatLateGrace) [self queueText:text pictures:pictures color:color];
     [self ymStartTicking];
 }
 
@@ -1311,7 +1577,7 @@ static void YMChatLoadPicture(NSString *url) {
     for (NSUInteger i = [self heardIndexAfter:self.shownUpTo]; i < self.heard.count; i++) {
         NSArray *entry = self.heard[i];
         if ([entry[1] doubleValue] > target) break;
-        [self queueText:entry[0] pictures:entry[2]];
+        [self queueText:entry[0] pictures:entry[2] color:entry[3] == NSNull.null ? nil : entry[3]];
     }
     self.shownUpTo = MAX(self.shownUpTo, target);
 }
@@ -1522,7 +1788,7 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
         NSArray<NSString *> *pictures = message[@"pictures"];
         if (replay) {
             for (NSString *url in pictures) YMChatLoadPicture(url);
-            [view addComment:text pictures:pictures];
+            [view addComment:text pictures:pictures color:message[@"color"]];
             counts.shown++;
             continue;
         }
@@ -1535,7 +1801,7 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL his
         }
         NSTimeInterval sent = usec ? usec / 1e6 : came - view.late;
         for (NSString *url in pictures) YMChatLoadPicture(url);
-        [view addLiveComment:text pictures:pictures sentAt:sent history:history];
+        [view addLiveComment:text pictures:pictures color:message[@"color"] sentAt:sent history:history];
         if (!history) {
             counts.shown++;
             continue;
@@ -2054,6 +2320,7 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
     objc_setAssociatedObject(self, kYMChatFirstBatchKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     dispatch_async(dispatch_get_main_queue(), ^{
         sYMChatDumps = 0;
+        [sYMChatDumpedKinds removeAllObjects];
         sYMChatUnreadLogged = 0;
         sYMChatPictureDumps = 0;
         [sYMChatPicturesFailed removeAllObjects];
