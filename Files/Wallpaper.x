@@ -141,6 +141,42 @@ static BOOL YMWPIsAppWindow(UIWindow *window) {
     return [NSStringFromClass(window.rootViewController.class) hasPrefix:@"YT"];
 }
 
+#pragma mark - Putting ours at the back, without a fight
+
+// Ours are put back at the back while YouTube lays out (the wallpaper under
+// the window's content, a plate under a bar's, a backdrop in a list). If
+// something there keeps putting its own at the back too, each layout moves
+// ours back again, which starts another layout: the first screen never
+// finished laying out and the app was killed on launch (iOS 27.2). So where
+// ours had to be moved back too often in a moment, it's left as it is from
+// then on.
+static const void *kYMWPMovesKey = &kYMWPMovesKey;
+enum { kYMWPMovesAllowed = 8 };
+
+static BOOL YMWPMayMoveBack(id holder) {
+    CFTimeInterval now = CACurrentMediaTime();
+    NSArray<NSNumber *> *moves = objc_getAssociatedObject(holder, kYMWPMovesKey);
+    CFTimeInterval since = moves ? moves[0].doubleValue : 0;
+    NSInteger count = moves ? moves[1].integerValue : 0;
+    if (count < 0) return NO;
+    if (now - since > 1.0) {
+        since = now;
+        count = 0;
+    }
+    if (++count > kYMWPMovesAllowed) {
+        objc_setAssociatedObject(holder, kYMWPMovesKey, @[@(since), @(-1)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (YMDiagIsArmed()) YMDiagLog(@"Wallpaper: %@ kept putting its own at the back; ours is left where it is", NSStringFromClass([holder class]));
+        return NO;
+    }
+    objc_setAssociatedObject(holder, kYMWPMovesKey, @[@(since), @(count)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+
+static BOOL YMWPGaveUpMoving(id holder) {
+    NSArray<NSNumber *> *moves = objc_getAssociatedObject(holder, kYMWPMovesKey);
+    return moves && moves[1].integerValue < 0;
+}
+
 #pragma mark - Portal
 
 static Class YMWPPortalClass(void) {
@@ -207,10 +243,21 @@ static YMWallpaperView *YMWPSourceFor(UIWindow *window) {
         YMWPUpdateSource(source);
     }
     if (source.superview != window) {
-        source.frame = window.bounds;
-        [window insertSubview:source atIndex:0];
-    } else if (window.subviews.firstObject != source) {
+        if (YMWPMayMoveBack(window)) {
+            source.frame = window.bounds;
+            [window insertSubview:source atIndex:0];
+        }
+    } else if (window.subviews.firstObject != source && YMWPMayMoveBack(window)) {
         [window sendSubviewToBack:source];
+    }
+    // Left where it is, over the window's content: hidden, so the app isn't
+    // covered by it.
+    if (YMWPGaveUpMoving(window) && source.superview == window) {
+        UIView *content = window.rootViewController.viewIfLoaded;
+        while (content && content.superview != window) content = content.superview;
+        NSArray<UIView *> *children = window.subviews;
+        BOOL over = content && [children indexOfObjectIdenticalTo:source] > [children indexOfObjectIdenticalTo:content];
+        if (source.hidden != over) source.hidden = over;
     }
     return source;
 }
@@ -261,7 +308,7 @@ static void YMWPRefreshPlate(UIView *host) {
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (layer.sublayers.firstObject != plate) [layer insertSublayer:plate atIndex:0];
+    if (layer.sublayers.firstObject != plate && YMWPMayMoveBack(host)) [layer insertSublayer:plate atIndex:0];
     CGRect bounds = layer.bounds;
     if (!CGRectEqualToRect(plate.frame, bounds)) plate.frame = bounds;
     if (plate.cornerRadius != layer.cornerRadius) plate.cornerRadius = layer.cornerRadius;
@@ -440,7 +487,7 @@ static void YMWPInstallBackdrop(UICollectionView *list) {
     UIView *background = list.backgroundView;
     if ([background isKindOfClass:YMWallpaperBackdropView.class]) return;
     if (!background) {
-        list.backgroundView = [[YMWallpaperBackdropView alloc] initWithFrame:list.bounds];
+        if (YMWPMayMoveBack(list)) list.backgroundView = [[YMWallpaperBackdropView alloc] initWithFrame:list.bounds];
         return;
     }
     YMWPInstallPlate(background, NO); // YouTube's own back: the plate goes at its bottom
@@ -460,13 +507,15 @@ static void YMWPInstallBackdropIn(UIView *container, BOOL bar, BOOL front) {
         objc_setAssociatedObject(container, kYMWPBackdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (backdrop.superview != container) {
-        backdrop.frame = container.bounds;
-        if (front) [container addSubview:backdrop];
-        else [container insertSubview:backdrop atIndex:0];
+        if (YMWPMayMoveBack(container)) {
+            backdrop.frame = container.bounds;
+            if (front) [container addSubview:backdrop];
+            else [container insertSubview:backdrop atIndex:0];
+        }
     } else if (front && container.subviews.lastObject != backdrop) {
-        [container bringSubviewToFront:backdrop];
+        if (YMWPMayMoveBack(container)) [container bringSubviewToFront:backdrop];
     } else if (!front && container.subviews.firstObject != backdrop) {
-        [container sendSubviewToBack:backdrop];
+        if (YMWPMayMoveBack(container)) [container sendSubviewToBack:backdrop];
     }
     if (!CGRectEqualToRect(backdrop.frame, container.bounds)) backdrop.frame = container.bounds;
 }
