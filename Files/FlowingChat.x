@@ -11,9 +11,13 @@
 // player each have their own data source, so messages are seen once by id.
 //
 // The actions are protobuf messages carrying what they do as extensions
-// (addChatItemAction, replayChatItemAction); the text message's renderer sits
-// in the item as a field or an extension, depending on the build, so both are
-// tried.
+// (addChatItemAction, replayChatItemAction). The item is either the classic
+// text message renderer or, now, an element (YouTube's server-built UI): its
+// compatibility options carry the message's id, and its text sits somewhere
+// in the element's data, which the app itself doesn't know the shape of. So
+// the element's strings are pulled out of its serialized bytes and the
+// message picked from them (and, with the diagnostics on, written down with
+// where they sit, to pin the message's place).
 
 @interface YCHLiveChatDataSource : NSObject
 - (id)delegate;
@@ -104,43 +108,222 @@ static uint64_t YMChatTimestampUsec(id renderer) {
     return ((uint64_t (*)(id, SEL))objc_msgSend)(renderer, @selector(timestampUsec));
 }
 
-// The renderer of a chat message (text or Super Chat) in an add-item action.
-static id YMChatMessageRenderer(id action) {
-    id add = YMChatExtension(action, @"YTIAddChatItemAction", @"addChatItemAction") ?: YMChatField(action, @"addChatItemAction");
-    id item = YMChatField(add, @"item");
-    if (!item) return nil;
-    return YMChatField(item, @"liveChatTextMessageRenderer")
-        ?: YMChatExtension(item, @"YTILiveChatItemRendererRoot", @"liveChatTextMessageRenderer")
-        ?: YMChatField(item, @"liveChatPaidMessageRenderer")
-        ?: YMChatExtension(item, @"YTILiveChatPaidMessageRendererRoot", @"liveChatPaidMessageRenderer");
+#pragma mark - Strings in an element
+
+static BOOL YMPBVarint(const uint8_t **p, const uint8_t *end, uint64_t *value) {
+    uint64_t v = 0;
+    for (int shift = 0; shift < 64 && *p < end; shift += 7) {
+        uint8_t byte = *(*p)++;
+        v |= (uint64_t)(byte & 0x7F) << shift;
+        if (!(byte & 0x80)) {
+            *value = v;
+            return YES;
+        }
+    }
+    return NO;
 }
+
+// Text: UTF-8 without control characters (a nested message nearly always has
+// some, in its field tags and lengths).
+static NSString *YMPBText(const uint8_t *p, size_t length) {
+    if (!length) return nil;
+    for (size_t i = 0; i < length; i++) {
+        if (p[i] < 0x20 || p[i] == 0x7F) return nil;
+    }
+    return [[NSString alloc] initWithBytes:p length:length encoding:NSUTF8StringEncoding];
+}
+
+// Goes through protobuf bytes without knowing their message types, writing
+// down the strings with the field numbers leading to them ("1.4.2"). With no
+// list, only checks that the bytes read as a message: NO if they don't.
+static BOOL YMPBWalk(const uint8_t *p, const uint8_t *end, NSString *path, NSUInteger depth, NSMutableArray<NSArray<NSString *> *> *strings) {
+    if (p >= end || depth > 16) return NO;
+    while (p < end) {
+        uint64_t key = 0;
+        if (!YMPBVarint(&p, end, &key)) return NO;
+        uint64_t number = key >> 3;
+        if (number == 0 || number > 536870911) return NO;
+        switch (key & 7) {
+            case 0: {
+                uint64_t value = 0;
+                if (!YMPBVarint(&p, end, &value)) return NO;
+                break;
+            }
+            case 1:
+                if (end - p < 8) return NO;
+                p += 8;
+                break;
+            case 5:
+                if (end - p < 4) return NO;
+                p += 4;
+                break;
+            case 2: {
+                uint64_t length = 0;
+                if (!YMPBVarint(&p, end, &length) || length > (uint64_t)(end - p)) return NO;
+                if (strings) {
+                    NSString *fieldPath = path.length ? [NSString stringWithFormat:@"%@.%llu", path, number] : [NSString stringWithFormat:@"%llu", number];
+                    NSString *text = YMPBText(p, (size_t)length);
+                    if (text) {
+                        if (strings.count < 300) [strings addObject:@[fieldPath, text]];
+                    } else if (YMPBWalk(p, p + length, nil, depth + 1, nil)) {
+                        YMPBWalk(p, p + length, fieldPath, depth + 1, strings);
+                    }
+                }
+                p += length;
+                break;
+            }
+            default:
+                return NO;
+        }
+    }
+    return YES;
+}
+
+static NSArray<NSArray<NSString *> *> *YMChatElementStrings(id element) {
+    NSMutableArray<NSArray<NSString *> *> *strings = [NSMutableArray array];
+    NSData *data = [element respondsToSelector:@selector(data)] ? [(GPBMessage *)element data] : nil;
+    if ([data isKindOfClass:NSData.class] && data.length) {
+        const uint8_t *bytes = data.bytes;
+        YMPBWalk(bytes, bytes + data.length, @"", 0, strings);
+    }
+    return strings;
+}
+
+// Not a message: ids, links, names of things, handles, times, colors.
+static BOOL YMChatIsNotMessage(NSString *text) {
+    static NSRegularExpression *time, *color;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        time = [NSRegularExpression regularExpressionWithPattern:@"^(午前|午後)?\\s*\\d{1,2}:\\d{2}(:\\d{2})?\\s*([AaPp]\\.?[Mm]\\.?)?$" options:0 error:nil];
+        color = [NSRegularExpression regularExpressionWithPattern:@"^#[0-9A-Fa-f]{3,8}$" options:0 error:nil];
+    });
+    NSRange all = NSMakeRange(0, text.length);
+    if ([time firstMatchInString:text options:0 range:all] || [color firstMatchInString:text options:0 range:all]) return YES;
+    if ([text rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet].location != NSNotFound) return NO;
+    if ([text containsString:@"://"] || [text hasPrefix:@"eml."] || [text hasPrefix:@"id."] || [text hasPrefix:@"@"]) return YES;
+    if (text.length < 16) return NO;
+    BOOL letter = NO, digit = NO, mark = NO;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c > 0x7F) return NO;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letter = YES;
+        else if (c >= '0' && c <= '9') digit = YES;
+        else if (strchr("_-=%|.:/+", (char)c)) mark = YES;
+    }
+    return (letter && digit) || mark;
+}
+
+// The message among an element's strings: the first left that doesn't hold
+// another one (a label reading out the name and the message, say).
+static NSString *YMChatElementPick(NSArray<NSArray<NSString *> *> *strings, NSSet<NSString *> *known) {
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    for (NSArray<NSString *> *entry in strings) {
+        NSString *text = [entry[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!text.length || [known containsObject:text] || [candidates containsObject:text] || YMChatIsNotMessage(text)) continue;
+        [candidates addObject:text];
+    }
+    for (NSString *candidate in candidates) {
+        BOOL holdsAnother = NO;
+        for (NSString *other in candidates) {
+            if (other.length < candidate.length && [candidate containsString:other]) {
+                holdsAnother = YES;
+                break;
+            }
+        }
+        if (!holdsAnother) return candidate;
+    }
+    return nil;
+}
+
+#pragma mark - Reading the messages
 
 // What came in, for the diagnostics.
 typedef struct {
-    NSUInteger actions, messages, shown, repeats, old, unread;
+    NSUInteger actions, messages, shown, repeats, old, noText, unread;
 } YMChatCounts;
 
-static void YMChatCollect(NSArray *actions, NSMutableArray<id> *renderers, YMChatCounts *counts, NSUInteger depth) {
-    static NSUInteger unreadLogged;
+// Diagnostics written since the chat last loaded.
+static NSUInteger sYMChatDumps, sYMChatUnreadLogged;
+static NSString *sYMChatLastText;
+
+static NSString *YMChatOneLine(NSString *text, NSUInteger limit) {
+    static NSRegularExpression *spaces;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        spaces = [NSRegularExpression regularExpressionWithPattern:@"\\s+" options:0 error:nil];
+    });
+    text = [spaces stringByReplacingMatchesInString:text ?: @"" options:0 range:NSMakeRange(0, text.length) withTemplate:@" "];
+    return text.length > limit ? [[text substringToIndex:limit] stringByAppendingString:@"…"] : text;
+}
+
+// The message in an add-item action: @{id, text, usec}, any of them possibly
+// missing; nil if the action adds no message.
+static NSDictionary *YMChatReadMessage(id action) {
+    id add = YMChatExtension(action, @"YTIAddChatItemAction", @"addChatItemAction") ?: YMChatField(action, @"addChatItemAction");
+    id item = YMChatField(add, @"item");
+    if (!item) return nil;
+    NSMutableDictionary *message = [NSMutableDictionary dictionary];
+
+    // The classic renderer (text message or Super Chat).
+    id renderer = YMChatField(item, @"liveChatTextMessageRenderer")
+        ?: YMChatExtension(item, @"YTILiveChatItemRendererRoot", @"liveChatTextMessageRenderer")
+        ?: YMChatField(item, @"liveChatPaidMessageRenderer")
+        ?: YMChatExtension(item, @"YTILiveChatPaidMessageRendererRoot", @"liveChatPaidMessageRenderer");
+    if (renderer) {
+        NSString *messageID = YMChatField(renderer, @"id_p");
+        if ([messageID isKindOfClass:NSString.class] && messageID.length) message[@"id"] = messageID;
+        NSString *text = YMChatText(YMChatField(renderer, @"message"));
+        if (text.length) message[@"text"] = text;
+        uint64_t usec = YMChatTimestampUsec(renderer);
+        if (usec) message[@"usec"] = @(usec);
+        return message;
+    }
+
+    // An element.
+    id element = YMChatField(item, @"elementRenderer");
+    if (!element) return nil;
+    id options = YMChatField(element, @"compatibilityOptions");
+    NSString *messageID = YMChatField(options, @"liveChatId");
+    NSString *authorID = YMChatField(options, @"liveChatAuthorExternalChannelId");
+    NSMutableSet<NSString *> *known = [NSMutableSet set];
+    if ([messageID isKindOfClass:NSString.class] && messageID.length) {
+        message[@"id"] = messageID;
+        [known addObject:messageID];
+    }
+    if ([authorID isKindOfClass:NSString.class] && authorID.length) [known addObject:authorID];
+    NSArray<NSArray<NSString *> *> *strings = YMChatElementStrings(element);
+    NSString *text = YMChatElementPick(strings, known);
+    if (text.length) message[@"text"] = text;
+
+    if (YMDiagIsArmed() && sYMChatDumps < 2) {
+        sYMChatDumps++;
+        NSMutableArray<NSString *> *listed = [NSMutableArray array];
+        for (NSArray<NSString *> *entry in strings) [listed addObject:[NSString stringWithFormat:@"%@=“%@”", entry[0], YMChatOneLine(entry[1], 120)]];
+        YMDiagLog(@"Chat element %lu picked “%@” from %lu strings: %@", (unsigned long)sYMChatDumps, text ?: @"(nothing)", (unsigned long)strings.count, [listed componentsJoinedByString:@" | "]);
+        YMDiagLog(@"Chat element %lu as it reads: %@", (unsigned long)sYMChatDumps, YMChatOneLine([element description], 6000));
+    }
+    return message;
+}
+
+static void YMChatCollect(NSArray *actions, NSMutableArray<NSDictionary *> *messages, YMChatCounts *counts, NSUInteger depth) {
     for (id action in actions) {
         counts->actions++;
-        // A replay's actions come wrapped with their time in the video.
+        // A replay's actions can come wrapped with their time in the video.
         id replay = YMChatExtension(action, @"YTIReplayChatItemAction", @"replayChatItemAction") ?: YMChatField(action, @"replayChatItemAction");
         NSArray *inner = YMChatField(replay, @"actionsArray");
         if ([inner isKindOfClass:NSArray.class] && depth < 2) {
-            YMChatCollect(inner, renderers, counts, depth + 1);
+            YMChatCollect(inner, messages, counts, depth + 1);
             continue;
         }
-        id renderer = YMChatMessageRenderer(action);
-        if (renderer) {
-            [renderers addObject:renderer];
+        NSDictionary *message = YMChatReadMessage(action);
+        if (message) {
+            [messages addObject:message];
             continue;
         }
         counts->unread++;
-        if (YMDiagIsArmed() && unreadLogged < 3) {
-            unreadLogged++;
-            NSString *text = [[action description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-            YMDiagLog(@"Chat action not read (%@): %@", NSStringFromClass([action class]), text.length > 300 ? [text substringToIndex:300] : text);
+        if (YMDiagIsArmed() && sYMChatUnreadLogged < 3) {
+            sYMChatUnreadLogged++;
+            YMDiagLog(@"Chat action not a message (%@): %@", NSStringFromClass([action class]), YMChatOneLine([action description], 400));
         }
     }
 }
@@ -308,25 +491,26 @@ static YMFlowingChatView *YMChatViewNow(NSString **why) {
     return view;
 }
 
-static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions) {
+// history: what a live chat hands over first, what was said before it opened.
+static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions, BOOL history) {
     static YMChatCounts counts;
     static CFTimeInterval lastLog;
     static NSHashTable *sources;
     if (!sources) sources = [NSHashTable weakObjectsHashTable];
     [sources addObject:source];
 
-    NSMutableArray *renderers = [NSMutableArray array];
-    YMChatCollect(actions, renderers, &counts, 0);
+    NSMutableArray<NSDictionary *> *messages = [NSMutableArray array];
+    YMChatCollect(actions, messages, &counts, 0);
     BOOL replay = [source respondsToSelector:@selector(chatReplayEnabled)] && [source chatReplayEnabled];
     uint64_t nowUsec = (uint64_t)(NSDate.date.timeIntervalSince1970 * 1e6);
     NSString *why = nil;
     YMFlowingChatView *view = nil;
-    if (IS_ENABLED(FlowingChat) && renderers.count) view = YMChatViewNow(&why);
+    if (IS_ENABLED(FlowingChat) && messages.count) view = YMChatViewNow(&why);
 
-    for (id renderer in renderers) {
+    for (NSDictionary *message in messages) {
         counts.messages++;
-        NSString *messageID = YMChatField(renderer, @"id_p");
-        if ([messageID isKindOfClass:NSString.class] && messageID.length) {
+        NSString *messageID = message[@"id"];
+        if (messageID.length) {
             if ([sYMChatSeenIDs containsObject:messageID]) {
                 counts.repeats++;
                 continue;
@@ -334,15 +518,20 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions) {
             [sYMChatSeenIDs addObject:messageID];
             while (sYMChatSeenIDs.count > 500) [sYMChatSeenIDs removeObjectAtIndex:0];
         }
-        // A live chat starts with the last messages before it was opened (the
-        // cutoff leaves room for the time between fetches).
-        uint64_t sent = YMChatTimestampUsec(renderer);
-        if (!replay && sent && nowUsec > sent && nowUsec - sent > 45 * 1000000ULL) {
+        // Old messages of a live chat: the first batch, or (with a time on
+        // them) sent too long ago, leaving room for the time between fetches.
+        uint64_t sent = [message[@"usec"] unsignedLongLongValue];
+        if (!replay && (history || (sent && nowUsec > sent && nowUsec - sent > 45 * 1000000ULL))) {
             counts.old++;
             continue;
         }
-        NSString *text = YMChatText(YMChatField(renderer, @"message"));
-        if (!text.length || !view) continue;
+        NSString *text = message[@"text"];
+        if (!text.length) {
+            counts.noText++;
+            continue;
+        }
+        sYMChatLastText = text;
+        if (!view) continue;
         [view addComment:text];
         counts.shown++;
     }
@@ -356,9 +545,10 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions) {
         id delegate = [each respondsToSelector:@selector(delegate)] ? [each delegate] : nil;
         [names addObject:[NSString stringWithFormat:@"%p for %@", each, delegate ? NSStringFromClass([delegate class]) : @"nothing"]];
     }
-    YMDiagLog(@"Chat %@: %lu actions, %lu messages, %lu shown, %lu seen twice, %lu old, %lu other · sources %@ · %@",
+    YMDiagLog(@"Chat %@: %lu actions, %lu messages, %lu shown, %lu seen twice, %lu old, %lu without text, %lu other · last “%@” · sources %@ · %@",
         replay ? @"replay" : @"live", (unsigned long)counts.actions, (unsigned long)counts.messages, (unsigned long)counts.shown,
-        (unsigned long)counts.repeats, (unsigned long)counts.old, (unsigned long)counts.unread, [names componentsJoinedByString:@", "],
+        (unsigned long)counts.repeats, (unsigned long)counts.old, (unsigned long)counts.noText, (unsigned long)counts.unread,
+        YMChatOneLine(sYMChatLastText, 60), [names componentsJoinedByString:@", "],
         !IS_ENABLED(FlowingChat) ? @"switch off" : why ?: @"on the player");
     counts = (YMChatCounts){0};
     [sources removeAllObjects];
@@ -366,19 +556,34 @@ static void YMChatShow(YCHLiveChatDataSource *source, NSArray *actions) {
 
 #pragma mark - Hooks
 
+// When the data source first handed over messages since it loaded.
+static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
+
 %hook YCHLiveChatDataSource
 - (void)consumeActions:(NSArray *)actions {
     %orig;
     if (!IS_ENABLED(FlowingChat) && !YMDiagIsArmed()) return;
     if (![actions isKindOfClass:NSArray.class] || !actions.count) return;
-    if (NSThread.isMainThread) YMChatShow(self, actions);
+    CFTimeInterval now = CACurrentMediaTime();
+    NSNumber *first = objc_getAssociatedObject(self, kYMChatFirstBatchKey);
+    if (!first) {
+        first = @(now);
+        objc_setAssociatedObject(self, kYMChatFirstBatchKey, first, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL history = now - first.doubleValue < 0.5;
+    if (NSThread.isMainThread) YMChatShow(self, actions, history);
     else {
         NSArray *copied = [actions copy];
-        dispatch_async(dispatch_get_main_queue(), ^{ YMChatShow(self, copied); });
+        dispatch_async(dispatch_get_main_queue(), ^{ YMChatShow(self, copied, history); });
     }
 }
 // When YouTube's chat fetching starts and stops (diagnostics).
 - (void)loadWithModel:(id)model {
+    objc_setAssociatedObject(self, kYMChatFirstBatchKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sYMChatDumps = 0;
+        sYMChatUnreadLogged = 0;
+    });
     %orig;
     YMDiagLog(@"Chat source %p loads (for %@)", self, [self respondsToSelector:@selector(delegate)] ? NSStringFromClass([[self delegate] class]) : @"?");
 }
