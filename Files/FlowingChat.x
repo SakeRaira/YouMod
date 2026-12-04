@@ -9,6 +9,8 @@
 // at their time in the video (YCHLiveChatReplayHandler), so pausing and
 // seeking carry over. The chat under the player and the chat overlay on the
 // player each have their own data source, so messages are seen once by id.
+// A replay's chat, which YouTube starts only with its panel, is started
+// without it by a data source of our own.
 //
 // The actions are protobuf messages carrying what they do as extensions
 // (addChatItemAction, replayChatItemAction). The item is either the classic
@@ -29,6 +31,9 @@
 // up with the one ahead of it in the lane.
 
 @interface YCHLiveChatDataSource : NSObject
+- (instancetype)initWithParentResponder:(id)parentResponder;
+- (void)loadWithModel:(id)model;
+- (void)unload;
 - (id)delegate;
 - (BOOL)chatReplayEnabled;
 @end
@@ -1373,6 +1378,113 @@ static void YMChatSearchForReplay(NSString *when, NSArray *starts, NSArray<NSStr
     YMChatLogMaking();
 }
 
+#pragma mark - A replay's chat without its panel
+
+// A replay's chat runs only once its panel opens, though the panel starts it
+// while still off screen, with the chat renderer the watch next response has
+// had from the start. So while YouTube's own chat isn't running for the video,
+// a chat data source of our own is started with that renderer, with the parent
+// responder the player's chat controller makes its own chat with. Its messages
+// come through the same place as YouTube's own (consumeActions:). It stops when
+// the video changes or YouTube's own chat for the video starts.
+
+static YCHLiveChatDataSource *sYMChatOwnSource;
+static NSString *sYMChatOwnVideo;   // the video it's for
+static NSString *sYMChatRealVideo;  // the video YouTube's own chat last started for
+static __weak YCHLiveChatDataSource *sYMChatRealSource; // and that chat, while it's there
+static const NSTimeInterval kYMChatOwnTries[] = {2, 4, 7, 11};
+
+// An object ivar of `object` (one the search above found kept strongly).
+static id YMChatIvar(id object, const char *name) {
+    Ivar ivar = object ? class_getInstanceVariable([object class], name) : NULL;
+    const char *type = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+    if (!type || type[0] != '@') return nil;
+    return object_getIvar(object, ivar);
+}
+
+// A protobuf message's field by its getter's name, if it's set.
+static id YMChatField(id message, NSString *name) {
+    SEL getter = NSSelectorFromString(name);
+    if (!message || ![message respondsToSelector:getter]) return nil;
+    SEL has = NSSelectorFromString([NSString stringWithFormat:@"has%@%@", [name substringToIndex:1].uppercaseString, [name substringFromIndex:1]]);
+    if ([message respondsToSelector:has] && !((BOOL (*)(id, SEL))objc_msgSend)(message, has)) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(message, getter);
+}
+
+static NSArray *YMChatFieldList(id message, NSString *name) {
+    id list = YMChatField(message, name);
+    return [list isKindOfClass:NSArray.class] ? list : @[];
+}
+
+// The chat renderer in a watch next response: engagement_panels ›
+// engagement_panel_section_list_renderer › content › section_list_renderer ›
+// contents › item_section_renderer › contents › live_chat_renderer.
+static id YMChatRendererIn(id response) {
+    Class rendererClass = objc_getClass("YTILiveChatRenderer");
+    if (!rendererClass) return nil;
+    for (id panel in YMChatFieldList(response, @"engagementPanelsArray")) {
+        id content = YMChatField(YMChatField(panel, @"engagementPanelSectionListRenderer"), @"content");
+        for (id section in YMChatFieldList(YMChatField(content, @"sectionListRenderer"), @"contentsArray")) {
+            for (id item in YMChatFieldList(YMChatField(section, @"itemSectionRenderer"), @"contentsArray")) {
+                id renderer = YMChatField(item, @"liveChatRenderer");
+                if ([renderer isKindOfClass:rendererClass]) return renderer;
+            }
+        }
+    }
+    return nil;
+}
+
+static void YMChatStopOwnSource(NSString *why) {
+    if (!sYMChatOwnSource) return;
+    YMDiagLog(@"Own replay chat %p stops: %@", sYMChatOwnSource, why);
+    YCHLiveChatDataSource *source = sYMChatOwnSource;
+    sYMChatOwnSource = nil;
+    sYMChatOwnVideo = nil;
+    if ([source respondsToSelector:@selector(unload)]) [source unload];
+}
+
+// Tries (a few times, as the watch next response comes in) to start the
+// video's replay chat.
+static void YMChatTryOwnSource(YTPlayerViewController *player, NSString *videoID, NSUInteger attempt) {
+    if (!IS_ENABLED(FlowingChat) || player != sYMChatPlayer || ![player.currentVideoID isEqualToString:videoID]) return;
+    if ((sYMChatRealSource && [videoID isEqualToString:sYMChatRealVideo]) || [videoID isEqualToString:sYMChatOwnVideo]) return;
+    NSUInteger tries = sizeof(kYMChatOwnTries) / sizeof(kYMChatOwnTries[0]);
+    id renderer = YMChatRendererIn(YMChatIvar(player, "_watchNextResponse"));
+    SEL isReplay = NSSelectorFromString(@"isReplay");
+    if (renderer && [renderer respondsToSelector:isReplay] && !((BOOL (*)(id, SEL))objc_msgSend)(renderer, isReplay)) {
+        YMDiagLog(@"Own replay chat: video %@ has a live chat, not a replay", videoID);
+        return;
+    }
+    if (!renderer) {
+        if (attempt + 1 < tries) {
+            __weak YTPlayerViewController *weakPlayer = player;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kYMChatOwnTries[attempt + 1] - kYMChatOwnTries[attempt]) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                YMChatTryOwnSource(weakPlayer, videoID, attempt + 1);
+            });
+        } else {
+            YMDiagLog(@"Own replay chat: no chat in video %@'s watch next response", videoID);
+        }
+        return;
+    }
+    Class sourceClass = objc_getClass("YCHLiveChatDataSource");
+    id overlay = [player respondsToSelector:@selector(activeVideoPlayerOverlay)] ? [player activeVideoPlayerOverlay] : nil;
+    id chatController = YMChatIvar(overlay, "_liveChatController");
+    id responder = [chatController respondsToSelector:@selector(parentResponder)] ? [chatController parentResponder] : nil;
+    if (!sourceClass || !responder || ![sourceClass instancesRespondToSelector:@selector(initWithParentResponder:)]) {
+        YMDiagLog(@"Own replay chat: can't start for video %@ (data source %d, overlay %@, chat controller %@, responder %@)", videoID,
+            sourceClass != nil, NSStringFromClass([overlay class]) ?: @"none", NSStringFromClass([chatController class]) ?: @"none",
+            NSStringFromClass([responder class]) ?: @"none");
+        return;
+    }
+    YMChatStopOwnSource(@"another video");
+    YCHLiveChatDataSource *source = [[sourceClass alloc] initWithParentResponder:responder];
+    if (!source) return;
+    sYMChatOwnSource = source;
+    sYMChatOwnVideo = videoID;
+    YMDiagLog(@"Own replay chat %p starts for video %@ (try %lu) under %@", source, videoID, (unsigned long)attempt + 1, NSStringFromClass([responder class]));
+    [source loadWithModel:renderer];
+}
+
 #pragma mark - Hooks
 
 // When the data source first handed over messages since it loaded.
@@ -1404,7 +1516,21 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
         sYMChatUnreadLogged = 0;
     });
     %orig;
-    if (!YMDiagIsArmed()) return;
+    // YouTube's own chat started with a renderer: ours (if any) isn't needed.
+    Class chatRendererClass = objc_getClass("YTILiveChatRenderer");
+    BOOL own = self == sYMChatOwnSource;
+    if (!own && chatRendererClass && [model isKindOfClass:chatRendererClass]) {
+        YCHLiveChatDataSource *real = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *videoID = sYMChatPlayer.currentVideoID;
+            if (videoID.length) {
+                sYMChatRealVideo = videoID;
+                sYMChatRealSource = real;
+            }
+            YMChatStopOwnSource(@"YouTube's own chat started");
+        });
+    }
+    if (!YMDiagIsArmed() || own) return;
     // What the chat is started with: to start a replay's chat without its
     // panel being opened, it has to be had from somewhere else.
     YMDiagLog(@"Chat source %p loads (for %@, %@) with %@: %@", self,
@@ -1438,6 +1564,10 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 }
 - (void)unload {
     YMDiagLog(@"Chat source %p unloads", self);
+    YCHLiveChatDataSource *unloading = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (unloading == sYMChatRealSource) sYMChatRealSource = nil;
+    });
     %orig;
 }
 %end
@@ -1488,13 +1618,25 @@ static const void *kYMChatFirstBatchKey = &kYMChatFirstBatchKey;
 }
 %end
 
-// A while after a video starts, before its chat panel is opened (diagnostics:
-// where a replay's chat could be started from; once per video).
+// As a video starts: a replay chat of our own (for the video before) stops,
+// and one for this video is tried, in case it has one. A while after, before
+// its chat panel is opened (diagnostics: where a replay's chat could be
+// started from; once per video).
 %hook YTPlayerViewController
 - (void)playbackController:(id)controller didActivateVideo:(id)video withPlaybackData:(id)data {
     %orig;
-    if (!YMDiagIsArmed()) return;
     __weak YTPlayerViewController *weakSelf = self;
+    NSString *startedID = self.currentVideoID;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        YTPlayerViewController *player = weakSelf;
+        if (!player || player != sYMChatPlayer) return;
+        if (sYMChatOwnVideo && ![sYMChatOwnVideo isEqualToString:startedID]) YMChatStopOwnSource(@"the video changed");
+        if (!IS_ENABLED(FlowingChat) || !startedID.length) return;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kYMChatOwnTries[0] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            YMChatTryOwnSource(weakSelf, startedID, 0);
+        });
+    });
+    if (!YMDiagIsArmed()) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         YTPlayerViewController *player = weakSelf;
         NSString *videoID = player.currentVideoID;
